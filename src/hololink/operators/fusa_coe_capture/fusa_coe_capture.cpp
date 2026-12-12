@@ -216,7 +216,8 @@ void FusaCoeCaptureOp::start()
         p.device_stop,
         [this]() { return frame_ready(); },
         p.stall_timeout_ms,
-        p.name);
+        p.name,
+        /*start_after_graph_ready=*/true);
     frame_limit_run_end_.started(p.frame_limit, p.frame_limit_ends_run);
 }
 
