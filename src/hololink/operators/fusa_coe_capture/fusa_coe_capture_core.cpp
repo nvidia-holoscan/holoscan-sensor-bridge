@@ -433,7 +433,8 @@ void FusaCoeCaptureCore::start(
     std::function<void()> device_stop,
     std::function<bool()> frame_ready_callback,
     uint32_t stall_timeout_ms,
-    std::string label)
+    std::string label,
+    bool start_after_graph_ready)
 {
     if (!configured_) {
         throw std::runtime_error("FusaCoeCaptureCore is not configured.");
@@ -447,6 +448,8 @@ void FusaCoeCaptureCore::start(
     }
     frame_ready_callback_ = std::move(frame_ready_callback);
     label_ = std::move(label);
+    device_start_ = device_start;
+    late_start_pending_ = start_after_graph_ready && static_cast<bool>(frame_ready_callback_);
 
     capture_timeout_ms_ = capture_timeout_ms;
     stall_timeout_ms_ = stall_timeout_ms;
@@ -510,12 +513,14 @@ void FusaCoeCaptureCore::start(
         channel.configure_coe(
             coe_handler_->getChannelNumber(), frame_size, bytes_per_line_);
 
-        device_start();
-        device_started = true;
+        if (!late_start_pending_) {
+            device_start();
+            device_started = true;
 
-        while (available_buffers_.size() > 0) {
-            if (!issue_capture()) {
-                throw std::runtime_error("Failed to issue capture request");
+            while (available_buffers_.size() > 0) {
+                if (!issue_capture()) {
+                    throw std::runtime_error("Failed to issue capture request");
+                }
             }
         }
 
@@ -569,8 +574,40 @@ void FusaCoeCaptureCore::stop(
     guard_teardown("device_stop()", [&] { device_stop(); });
 }
 
+// Start the sensor only once the graph takes notifications, so recycling never waits on it.
+void FusaCoeCaptureCore::late_start_sensor()
+{
+    while (!stop_thread_.load() && !frame_ready_callback_()) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    if (stop_thread_.load()) {
+        return;
+    }
+    try {
+        device_start_();
+        while (available_buffers_.size() > 0) {
+            if (!issue_capture()) {
+                throw std::runtime_error("Failed to issue capture request");
+            }
+        }
+    } catch (const std::exception& e) {
+        const auto message = fmt::format("late sensor start failed: {}", e.what());
+        HSB_LOG_ERROR("\"{}\": {}", label_, message);
+        {
+            std::lock_guard<std::mutex> error_lock(capture_error_mutex_);
+            capture_error_message_ = message;
+        }
+        capture_failed_.store(true);
+        notify_compute();
+        stop_thread_.store(true);
+    }
+}
+
 void FusaCoeCaptureCore::acquire_buffer_thread_func()
 {
+    if (late_start_pending_) {
+        late_start_sensor();
+    }
     while (!stop_thread_.load()) {
         if (in_flight_captures_.empty()) {
             std::unique_lock<std::mutex> lock(buffer_mutex_);
