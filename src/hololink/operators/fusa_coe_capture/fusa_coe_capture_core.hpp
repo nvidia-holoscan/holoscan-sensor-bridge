@@ -183,7 +183,8 @@ public:
         std::function<void()> device_stop,
         std::function<bool()> frame_ready_callback = {},
         uint32_t stall_timeout_ms = 0,
-        std::string label = {});
+        std::string label = {},
+        bool start_after_graph_ready = false);
 
     void stop(
         CoeChannelConfig& channel,
@@ -379,6 +380,9 @@ private:
     uint32_t next_reissue_index_ = 0;
     uint32_t capture_timeout_ms_ = 0;
     std::function<bool()> frame_ready_callback_;
+    std::function<void()> device_start_;
+    bool late_start_pending_ = false;
+    void late_start_sensor();
     // Set by start() before the acquire thread is spawned; read-only afterwards.
     std::string label_;
 
