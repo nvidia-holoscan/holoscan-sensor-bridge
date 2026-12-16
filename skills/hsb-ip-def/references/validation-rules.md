@@ -90,7 +90,7 @@ The validator ALWAYS reports all rule findings even when the user requests "erro
 | HD-E123 | Error | `SIF_RX_WIDTH[i]` ≤ 0 or not byte-aligned | "SIF_RX_WIDTH[<i>] must be a positive byte-aligned integer. Got <value>." |
 | HD-E124 | Error | `SIF_TX_WIDTH[i]` ≤ 0 or not byte-aligned | "SIF_TX_WIDTH[<i>] must be a positive byte-aligned integer. Got <value>." |
 | HD-E125 | Error | `SIF_TX_BUF_SIZE[i]` ≤ 0 | "SIF_TX_BUF_SIZE[<i>] must be a positive integer FIFO depth in SIF_TX_WIDTH elements." |
-| HD-E126 | Error | `SIF_RX_PACKETIZER_EN[i]` ∉ {0, 1} | "SIF_RX_PACKETIZER_EN[<i>] must be 0 or 1." |
+| HD-E126 | Error | `SIF_RX_PACKETIZER_EN[i]` ∉ {0, 1, 2} | "SIF_RX_PACKETIZER_EN[<i>] must be 0 (bypass), 1 (programmable), or 2 (static)." |
 | HD-E127 | Error | `GPIO_RESET_VALUE` width != `GPIO_INST` | "GPIO_RESET_VALUE must be sized exactly [GPIO_INST-1:0]. Declared width <wD>, expected <wE>." |
 
 # E201–E299 · Cross-macro / derived equalities
@@ -108,13 +108,14 @@ The validator ALWAYS reports all rule findings even when the user requests "erro
 |---|---|---|---|
 | HD-E301 | Error | `SIF_RX_WIDTH[]` length != `SENSOR_RX_IF_INST` | "SIF_RX_WIDTH array length (<L>) must equal SENSOR_RX_IF_INST (<N>)." |
 | HD-E302 | Error | `SIF_RX_PACKETIZER_EN[]` length != `SENSOR_RX_IF_INST` | "SIF_RX_PACKETIZER_EN array length (<L>) must equal SENSOR_RX_IF_INST (<N>)." |
-| HD-E303 | Error | `SIF_RX_VP_COUNT[]` length != `SENSOR_RX_IF_INST` (and any packetizer is enabled) | "SIF_RX_VP_COUNT array length (<L>) must equal SENSOR_RX_IF_INST (<N>) when any SIF_RX_PACKETIZER_EN element is 1." |
+| HD-E303 | Error | `SIF_RX_VP_COUNT[]` length != `SENSOR_RX_IF_INST` (and any packetizer is enabled) | "SIF_RX_VP_COUNT array length (<L>) must equal SENSOR_RX_IF_INST (<N>) when any SIF_RX_PACKETIZER_EN element is nonzero." |
 | HD-E304 | Error | `SIF_RX_SORT_RESOLUTION[]` length mismatch (and any packetizer enabled) | "SIF_RX_SORT_RESOLUTION array length (<L>) must equal SENSOR_RX_IF_INST (<N>)." |
 | HD-E305 | Error | `SIF_RX_VP_SIZE[]` length mismatch (and any packetizer enabled) | "SIF_RX_VP_SIZE array length (<L>) must equal SENSOR_RX_IF_INST (<N>)." |
 | HD-E306 | Error | `SIF_RX_NUM_CYCLES[]` length mismatch (and any packetizer enabled) | "SIF_RX_NUM_CYCLES array length (<L>) must equal SENSOR_RX_IF_INST (<N>)." |
 | HD-E307 | Error | `SIF_TX_WIDTH[]` length != `SENSOR_TX_IF_INST` | "SIF_TX_WIDTH array length (<L>) must equal SENSOR_TX_IF_INST (<N>)." |
 | HD-E308 | Error | `SIF_TX_BUF_SIZE[]` length != `SENSOR_TX_IF_INST` | "SIF_TX_BUF_SIZE array length (<L>) must equal SENSOR_TX_IF_INST (<N>)." |
 | HD-E309 | Error | `GPIO_INST` defined but `GPIO_RESET_VALUE` missing | "GPIO_RESET_VALUE must be declared whenever GPIO_INST is defined." |
+| HD-E310 | Error | `SIF_RX_PCK_PATTERNS` is malformed or its positional assignment length does not match `SENSOR_RX_IF_INST` | "Use an assignment-pattern macro such as `'{default:(PKT_CSI2_RAW10)}` or provide one mask per Sensor RX interface." |
 
 # E401–E499 · `init_reg` cardinality
 
@@ -162,8 +163,10 @@ The validator ALWAYS reports all rule findings even when the user requests "erro
 | HD-W302 | Warning | Any `SIF_TX_*[]` array is declared but `SENSOR_TX_IF_INST` is undefined | "SIF_TX_<name>[] array is declared but SENSOR_TX_IF_INST is undefined. RTL falls back silently — define SENSOR_TX_IF_INST or remove the array." |
 | HD-W303 | Warning | `EEPROM_REG_ADDR_BITS` is defined but `ENUM_EEPROM` is not | "EEPROM_REG_ADDR_BITS is defined but ENUM_EEPROM is undefined — the macro is dead. Either define ENUM_EEPROM or remove EEPROM_REG_ADDR_BITS." |
 | HD-W304 | Warning | A `\`define BUILD_REV …` directive appears | "BUILD_REV is a Verilog parameter on HOLOLINK_top, not a `\`define` macro. The `\`define` here will be ignored. Pass BUILD_REV via parameter override at module instantiation: `HOLOLINK_top #(.BUILD_REV(48'h…)) u_…`." |
-| HD-W305 | Warning | `SENSOR_RX_IF_INST` defined and at least one packetizer enabled but `SIF_RX_VP_COUNT[]` (or peers) is missing | "SIF_RX_<name>[] is required when any SIF_RX_PACKETIZER_EN element is 1. Provide the array (use `'{default:<value>}` for uniform configurations)." |
+| HD-W305 | Warning | `SENSOR_RX_IF_INST` defined and at least one packetizer enabled but `SIF_RX_VP_COUNT[]` (or peers) is missing | "SIF_RX_<name>[] is required when any SIF_RX_PACKETIZER_EN element is nonzero. Provide the array (use `'{default:<value>}` for uniform configurations)." |
 | HD-W306 | Warning | `GPIO_RESET_VALUE` is declared with a literal width that does not match `GPIO_INST` exactly (but happens to fit) | "GPIO_RESET_VALUE is declared as <wD> bits but GPIO_INST = <wE>. The mismatch is silently sign-extended or truncated by Verilog elaboration; declare it explicitly as [GPIO_INST-1:0] for clarity." |
+| HD-W307 | Warning | A static-mode interface has a zero `SIF_RX_PCK_PATTERNS` mask | "No static pattern is synthesized for this interface; traffic can only bypass." |
+| HD-W308 | Warning | Static mode is enabled and `SIF_RX_PCK_PATTERNS` is omitted | "This is legal, but every generated static catalog pattern will be synthesized." |
 
 ---
 
@@ -187,7 +190,7 @@ The validator emits a JSON object of the form:
   "warnings": [{"rule": "HD-W…", "line": <int|null>, "macro": "<NAME|null>", "msg": "<rendered message>"}],
   "info":     [{"rule": "HD-I…", "line": <int|null>, "macro": "<NAME|null>", "msg": "<rendered message>"}],
   "inferred_archetype": "<name|null>",
-  "ip_version_target": "16'h2604"
+  "ip_version_target": "16'h2609"
 }
 ```
 

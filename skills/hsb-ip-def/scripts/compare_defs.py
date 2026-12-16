@@ -6,6 +6,15 @@
 Usage:
   compare_defs.py <a.svh> <b.svh> [--json|--text]
 
+Arguments:
+  a.svh, b.svh  the two HOLOLINK_def.svh files to compare
+  --json        emit the difference list as JSON (default)
+  --text        emit a human-readable difference summary
+
+Output:
+  The semantic differences between the two files on stdout; parse errors
+  on stderr.
+
 Compares the parsed view of each file (defines, arrays, init_reg, wrapper).
 Whitespace, comment churn, and out-of-scope macros are ignored. Equivalent
 syntactic forms (e.g. `'{default:1}` vs `{1, 1, 1, 1}`) normalize to the

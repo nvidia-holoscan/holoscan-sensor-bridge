@@ -52,6 +52,6 @@ Four `HOLOLINK_def.svh` macros are consumed by `<hsb-ip-root>/top/HOLOLINK_top.s
 
 ## When to use these
 
-The macros documented here are advanced or board-specific — most designs will not need them. They are first-class HSB IP macros (the IP source consumes them at compile time), and the validator treats them like any other in-scope macro. Reach for them only when you have a specific implementation-resource constraint or a verified clock-source relationship that motivates the choice.
+The macros documented here are advanced or board-specific: they cover synchronous clock relationships (`SYNC_CLK_HIF_APB`, `SYNC_CLK_HIF_PTP`), peripheral RAM depth (`PERI_RAM_DEPTH`), and CoE removal (`DISABLE_COE`). They are first-class HSB IP macros (the IP source consumes them at compile time), and the validator treats them like any other in-scope macro. Reach for them only when you have a specific implementation-resource constraint or a verified clock-source relationship that motivates the choice.
 
 Out-of-scope macros that may appear in some workspace files (project-internal flags and IP features the team is not exposing through this skill) are silently passed through by the validator with no per-macro annotation. If you encounter a macro that's not in `macro-reference.md` or this file, treat it as project-specific and consult your design owner.

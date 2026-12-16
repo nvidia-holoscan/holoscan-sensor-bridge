@@ -42,7 +42,7 @@ public:
 
     std::array<std::shared_ptr<ar0234::Ar0234>, 2> sensors() const
     {
-        return { sensor_left_, sensor_right_ };
+        return { { sensor_left_, sensor_right_ } };
     }
 
     // ---- Per-sensor operations (broadcast to both AR0234s) ----

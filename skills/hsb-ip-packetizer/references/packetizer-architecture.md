@@ -2,7 +2,7 @@
 
 Use this reference when explaining how the packetizer works, why the def fields exist, or why runtime APB configuration is separate from `HOLOLINK_def.svh`.
 
-This file documents known HSB IP rev `16'h2604` and backward-compatible rev `16'h2603`. If live HSB IP source is available, use live `HOLOLINK_top.sv` and packetizer RTL as the authority for the checked-out design. If the live source changes field mapping, bypass behavior, APB control, or packetizer internals, trust the live source and warn that this reference may need an update.
+This file documents HSB IP rev `16'h2609`, whose backward-compatibility revision is `16'h2603`. If live HSB IP source is available, use live `HOLOLINK_top.sv` and packetizer RTL as the authority for the checked-out design. If the live source changes field mapping, bypass behavior, APB control, or packetizer internals, trust the live source and warn that this reference may need an update.
 
 ## System Blocks
 
@@ -35,9 +35,10 @@ In `HOLOLINK_top`, `packetizer_top` connects `i_sclk` to `sif_rx_clk[i]`, `i_pcl
 - `VP_SIZE` receives `SIF_RX_VP_SIZE[i]` when enabled, otherwise `32`.
 - `NUM_CYCLES` receives `SIF_RX_NUM_CYCLES[i]` when enabled, otherwise `1`.
 - `PACKETIZER_ENABLE` receives `SIF_RX_PACKETIZER_EN[i]`.
+- `PATTERN_MASK` receives `SIF_RX_PCK_PATTERNS[i]` in static-capable RTL.
 - `MTU` receives `HOST_MTU`.
 
-See `top/HOLOLINK_top.sv:1356-1383`.
+See `top/HOLOLINK_top.sv:1465-1495`.
 
 ## Data Flow
 
@@ -47,8 +48,9 @@ In RTL:
 
 - Sensor data first passes through the optional Sensor RX data-generator mux, then into `packetizer_top` (`top/HOLOLINK_top.sv:1349-1399`).
 - `packetizer_top` buffers control/state, pattern-RAM addressing, bypass, duplication, padding, and latency control (`packetizer/packetizer_top.sv:100-128`, `:263-384`).
-- When `PACKETIZER_ENABLE` is set, `packetizer_top` instantiates `packetizer` (`packetizer/packetizer_top.sv:395-433`).
-- When `PACKETIZER_ENABLE` is clear, `packetizer_top` instantiates a bypass `virtual_port` path (`packetizer/packetizer_top.sv:435-466`).
+- `PACKETIZER_ENABLE == 2` instantiates `packetizer_static`, which uses generated maps from `packetizer_pkg` and contains no programmable pattern RAM.
+- `PACKETIZER_ENABLE == 1` instantiates the programmable `packetizer`.
+- `PACKETIZER_ENABLE == 0` instantiates the bypass `virtual_port` path.
 
 ## Core Packetizer
 
@@ -88,4 +90,10 @@ See `reg_map/regmap_pkg.sv:246-255`.
 
 `packetizer_top` decodes `pack_ctrl` bits for load array, padding, duplicate, max address, latency, and bypass (`packetizer/packetizer_top.sv:121-128`).
 
-This skill does not generate APB writes or pattern RAM contents. It only chooses compile-time `HOLOLINK_def.svh` fields that size and enable the packetizer hardware.
+Static mode replaces programmable pattern RAM and the general odd-even sorting network with generated selector maps, reducing FPGA resources for fixed transforms. The transform catalog is fixed at build time. Runtime software uses `pack_scratch[5:0]` to select a retained pattern and `pack_ctrl[28]` to enable it; it cannot add or modify a static pattern. See `static-hardware-integration.md` for the def snippet and runtime sequence.
+
+For a deterministic transform currently implemented as a CPU/CUDA preprocessing pass, static mode may move the bit routing into the FPGA and avoid recurring frame-buffer reads/writes. This preserves software/GPU resources only when the packetizer's exact output contract replaces that pass; it is not a general image-processing engine.
+
+Every static map emits one full `DIN_WIDTH` word per pattern row. Rows that insert clear bits or replay stored input still consume output bandwidth. See `bandwidth-and-sizing.md` for repeat, boundary, frame, padding, duplication, and sustained-rate equations.
+
+This skill does not generate programmable pattern-RAM contents. It chooses compile-time fields and can guide creation of generated static catalog maps.

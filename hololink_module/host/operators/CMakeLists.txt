@@ -61,6 +61,14 @@ endif()
 if(HOLOLINK_BUILD_FUSA)
     target_sources(hololink_module_operators_hsdk5 PRIVATE fusa_coe_capture_op.cpp)
 endif()
+# PcieReceiverOp rides on the PCIe modules' receiver service and the core_pcie header target,
+# which exist only with HOLOLINK_BUILD_PCIE. The receiver itself (pcie_receiver.cpp,
+# pcie_receiver_v1.cpp, pcie_metadata_scan.cpp in this directory) is not part of this
+# library: module/core_pcie compiles those sources into every PCIe board's module, which
+# publishes PcieReceiverInterfaceV1 -- as module/core does with the RoCE receiver.
+if(HOLOLINK_BUILD_PCIE)
+    target_sources(hololink_module_operators_hsdk5 PRIVATE pcie_receiver_op.cpp)
+endif()
 if(HOLOLINK_MODULE_BUILD_CRC)
     target_sources(hololink_module_operators_hsdk5 PRIVATE compute_crc_op.cpp)
 endif()
@@ -95,6 +103,11 @@ target_link_libraries(hololink_module_operators_hsdk5
         # that far) -- not introduced by that file, just newly exposed by it.
         holoscan::sensor_io
         $<$<BOOL:${HOLOLINK_BUILD_FUSA}>:hololink::operators::fusa_coe_capture_core>
+        # PcieReceiverOp's header names the PCIe modules' service interfaces
+        # (PcieDataChannelInterfaceV1, PcieReceiverInterfaceV1). Header-only INTERFACE target:
+        # it adds an include directory and no module .so, so this library stays free of every
+        # module. Only with HOLOLINK_BUILD_PCIE.
+        $<$<BOOL:${HOLOLINK_BUILD_PCIE}>:hololink::core_pcie::headers>
     PRIVATE
         # CsiToBayerOp's / PackedFormatConverterOp's / ImageProcessorOp's vendored CUDA
         # helpers (cuda_function_launcher.cpp) compile CUDA source with NVRTC and drive it
@@ -112,6 +125,9 @@ if(HOLOLINK_BUILD_FUSA)
 endif()
 if(HOLOLINK_BUILD_ROCE)
     target_compile_definitions(hololink_module_operators_hsdk5 PUBLIC HOLOLINK_BUILD_ROCE)
+endif()
+if(HOLOLINK_BUILD_PCIE)
+    target_compile_definitions(hololink_module_operators_hsdk5 PUBLIC HOLOLINK_BUILD_PCIE)
 endif()
 
 # nvcomp + CUDA runtime for the CRC operators. Public so the nvcomp include dir

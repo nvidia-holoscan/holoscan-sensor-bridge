@@ -389,7 +389,7 @@ holoscan::expected<void, holoscan::Error> BaseReceiverOp<Derived, ParamsT>::comp
 
     // Allocate a pool slot and copy the RDMA frame into it.
     static constexpr DLDataType kUInt8 { static_cast<uint8_t>(kDLUInt), 8, 1 };
-    const std::array<int64_t, 1> shape { tensor_size };
+    const std::array<int64_t, 1> shape { { tensor_size } };
 
     // Borrow a pre-allocated slot from the tensor pool declared in setup().
     // The loan is non-blocking: if all pool slots are in use by downstream

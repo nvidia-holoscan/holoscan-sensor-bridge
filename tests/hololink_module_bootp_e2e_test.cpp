@@ -65,9 +65,7 @@ static constexpr std::uint8_t TEST_DATA_PLANE = 0;
 // two lowercase hex characters and concatenates, so the 14-character
 // hex string below is what the supplement (and the test) observe in
 // the metadata.
-static constexpr std::array<std::uint8_t, 7> TEST_SERIAL_WIRE_BYTES = {
-    0x74, 0x73, 0x74, 0x2d, 0x30, 0x30, 0x31
-};
+static constexpr std::array<std::uint8_t, 7> TEST_SERIAL_WIRE_BYTES = { { 0x74, 0x73, 0x74, 0x2d, 0x30, 0x30, 0x31 } };
 static constexpr const char* TEST_SERIAL_DECODED = "7473742d303031";
 
 static std::filesystem::path test_module_dir()
@@ -418,7 +416,7 @@ TEST(HololinkAdapterBootpEndToEnd, StopFromSubscriberClosesSocket)
 // The Ethernet HSB firmware sends a 56-byte vendor area whose tail (offsets 41..57) carries the
 // board's PTP time, a packet sequence number and a status byte (ip_integration.mdx, Table 2).
 // The parser is transport-agnostic and stops at fpga_crc: a full-length record yields none of
-// the tail keys (they belong to the module that claims the UUID -- hsb_pcie decodes them from
+// the tail keys (they belong to the module that claims the UUID -- cpnxversa_100 decodes them from
 // the raw packet for its endpoints) and the header path is the same for every htype: peer_ip
 // is the IPv4 source and mac_id the colon-hex hardware address.
 TEST(HololinkAdapterBootpEndToEnd, LeavesTheVendorTailToTheModule)

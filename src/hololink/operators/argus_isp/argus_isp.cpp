@@ -345,7 +345,7 @@ holoscan::expected<void, holoscan::Error> ArgusIspOp::compute_impl(holoscan::Exe
     // Loan the output tensor from the output port's runtime pool: (height, width, 3) uint8 RGB
     // on device.
     static constexpr DLDataType kUInt8 { static_cast<uint8_t>(kDLUInt), 8, 1 };
-    const std::array<int64_t, 3> shape_arr { int64_t(height), int64_t(width), 3 };
+    const std::array<int64_t, 3> shape_arr { { int64_t(height), int64_t(width), 3 } };
     auto loan = output_tensor.allocate_tensor(holoscan::TensorLoanRequest { .shape = shape_arr, .dtype = kUInt8 });
     if (!loan) {
         release_consumer_frame();

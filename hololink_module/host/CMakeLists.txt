@@ -101,8 +101,8 @@ target_precompile_headers(hololink_module_runtime
 # Host-side module implementation: Adapter singleton, dlopen + ABI
 # check, host-side Module wiring, plus the host's own Logging sink,
 # Reactor poll loop and bootp-v2 listener (all in src/). Transport-specific
-# code lives outside this library: the PCIe receive path is module-owned
-# (module/hsb_pcie publishes PcieReceiverInterfaceV1), and discovery is
+# code lives outside this library: the PCIe receive path is in host/operators
+# on module/core_pcie's driver access, and discovery is
 # bootp-only for every transport (the hololink_pcie kernel driver
 # announces PCIe endpoints on the loopback interface). This
 # library deliberately links no legacy hololink::core:

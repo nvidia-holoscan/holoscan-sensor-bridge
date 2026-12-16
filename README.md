@@ -100,9 +100,18 @@ for frequently asked questions and troubleshooting tips.
 
 ## Submitting changes
 
-This software is published under the Apache 2.0 license, allowing unrestricted
-commercial and noncommercial use. Please consider submitting your changes to this
-framework by consulting the instructions in the [CONTRIBUTING.md](CONTRIBUTING.md) file.
+This software is published under the following licenses:
+ - [Apache 2.0](LICENSE)
+ - [MIT](src/ehsb/kmod/include/LICENSE)
+ - [GPL-2.0-only](src/ehsb/kmod/LICENSE)
+
+Please note the scope of each license:
+ 1. GPL-2.0-only is isolated to src/ehsb/kmod/ for kernel module sources.
+ 2. MIT is isolated to src/ehsb/kmod/include/ for kernel ABI headers.
+ 3. The rest of this project is assigned Apache 2.0, allowing unrestricted commercial and noncommercial use.
+
+Please consider submitting your changes to this framework by consulting the instructions
+in the [CONTRIBUTING.md](CONTRIBUTING.md) file.
 
 Note that all code submissions must pass the rules enforced by running
 `scripts/lint/lint.sh`. You can run the source code formatter by executing
@@ -121,3 +130,14 @@ These components retain their own license scopes. The inventory also identifies
 unresolved provenance and license-distribution findings.
 When distributing these components, include the inventory and their corresponding
 retained copyright and license notices in or alongside the product.
+
+## Disclaimer
+
+NOTICE AND DISCLAIMER: This software automatically retrieves, accesses or interacts with external materials.  Those
+retrieved materials are not distributed with this software and are governed solely by separate terms, conditions and
+licenses.  You are solely responsible for finding, reviewing and complying with all applicable terms, conditions, and
+licenses, and for verifying the security, integrity and suitability of any retrieved materials for your specific use
+case. This software is provided "AS IS", without warranty of any kind. The author makes no representations or warranties
+regarding any retrieved materials, and assumes no liability for any losses, damages, liabilities or legal consequences
+from your use or inability to use this software or any retrieved materials. Use this software and the retrieved
+materials at your own risk.

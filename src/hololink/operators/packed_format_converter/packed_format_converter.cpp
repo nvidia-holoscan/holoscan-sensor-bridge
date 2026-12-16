@@ -291,7 +291,7 @@ holoscan::expected<void, holoscan::Error> PackedFormatConverterOp::compute_impl(
     }
 
     static constexpr DLDataType kUInt16 { static_cast<uint8_t>(kDLUInt), 16, 1 };
-    const std::array<int64_t, 3> shape { int64_t(pixel_height_), int64_t(pixel_width_), 1 };
+    const std::array<int64_t, 3> shape { { int64_t(pixel_height_), int64_t(pixel_width_), 1 } };
     auto loan = output_tensor.allocate_tensor(
         holoscan::TensorLoanRequest { .shape = shape, .dtype = kUInt16 });
     if (!loan) {

@@ -23,6 +23,13 @@ Fern configuration lives under `fern/` (`fern.config.json`, `docs.yml`, `index.y
 Use `--no-docker` to run validate, build, or preview on the host instead (requires local `fern`).
 Pass `--docker` to force the docs container for preview.
 
+The builder validates and previews a prepared copy. It keeps tracked navigation and
+configuration unchanged. `--with-library-mdx` updates the ignored API cache; each
+build checks that cache before it normalizes links and navigation in the copy.
+Use `--output-dir /path/to/new-output` to retain the project at
+`/path/to/new-output/user_guide/fern`. Restart a local preview after source edits to
+refresh its prepared copy.
+
 ### Fern authentication
 
 Remote previews and production publishing require Fern auth. Log in once from the repo root:

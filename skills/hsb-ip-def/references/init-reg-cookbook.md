@@ -10,16 +10,17 @@ The 32-bit APB address space the IP exposes is partitioned by high-order nibbles
 
 | Address prefix | Block | Notes |
 |---|---|---|
-| `0x0100_*` | Global control / status | Read-mostly. Rarely written from `init_reg[]`. |
-| `0x0120_*` | High-speed-archetype boot register(s) | Single-write configuration for the very-high-speed archetype's MAC. |
-| `0x0200_0024` | Host interface 0 — destination UDP port | Set the host-side UDP destination port. Standard write: `0x0000_12B7` (hex for default port). |
-| `0x0201_0024` | Host interface 1 — destination UDP port | Per-host duplicate of `0x0200_0024`. |
+| `0x0100_0000`–`0x011F_FFFF` | Sensor RX modules | One window per Sensor RX interface, for example `0x0100_*` for RX0 and `0x0101_*` for RX1 (`lib_apb/apb_intc_top.sv`, the "Sensor RX/TX" switch comments). |
+| `0x0120_0000`–`0x013F_FFFF` | Sensor TX modules | Present only when `SENSOR_TX_IF_INST` is defined. `0x0120_0000` is Sensor TX interface 0 control register 0, and bit 0 is `tx_data_output_ena` (`sensor_tx/tx_stream_buffer.sv:184`). |
+| `0x0200_0024` | Host interface 0 — instruction decoder `stx_udp_port` | UDP destination port that `rx_parser` matches on received packets to recognize Sensor TX traffic (`reg_map/regmap_pkg.sv:169`, `rx_parser/rx_parser.sv:531`). Example write: `0x0000_12B7` (4791, the RoCEv2 port). |
+| `0x0201_0024` | Host interface 1 — instruction decoder `stx_udp_port` | Per-host copy of `0x0200_0024`. |
 | `0x0202_*`, `0x0203_*` | Host interfaces 2 and 3 | Only present when `HOST_IF_INST > 2`. |
-| `0x1000_*` | User register block 0 (`REG_INST_0`) | Application-specific. |
-| `0x1001_*` … `0x1007_*` | User register blocks 1–7 (`REG_INST_1`..`REG_INST_7`) | Application-specific. |
-| `0x2000_*`, `0x2001_*`, etc. | Vendor-supplied MAC / PCS register init | **Project-side, not HSB IP.** These addresses target the user's Ethernet MAC IP block via APB. The HSB IP's `sys_init` module merely forwards the writes — it has no semantic awareness of the MAC's register map. The exact addresses depend entirely on the MAC IP vendor and version. |
+| `0x1xxx_xxxx` | User register block 0 (`o_apb_psel[0]`) | Application-specific. The block sees `paddr[27:0]`. |
+| `0x2xxx_xxxx` … `0x8xxx_xxxx` | User register blocks 1–7 (`o_apb_psel[1]`..`o_apb_psel[7]`) | Application-specific. Present only when `REG_INST` exceeds the block index. |
 
-The HSB IP itself does not require *any* `init_reg[]` entries to function. The minimum useful sequence is the per-host destination-UDP-port writes (`0x0200_0024`, `0x0201_0024`, …); even those can be omitted if the user's bitstream targets a DHCP-assigned port. Larger init sequences are project-side configuration of the surrounding Ethernet MAC IP, which lives outside the HSB IP boundary. In a generator profile, use `init_reg: []` to explicitly suppress system init when using any defaults or archetype samples that might otherwise carry example writes.
+The APB switch selects the target from `paddr[31:28]` (`lib_apb/apb_intc_top.sv`, `ADDR_SW_USER = 28`): value `0` is the IP's own registers and value `k+1` is user block `k`. Vendor MAC/PCS writes in the archetype templates, such as `0x2000_*` and `0x2001_*`, therefore reach whatever user logic the project wired to `o_apb_psel[1]`. **They are project-side, not HSB IP registers.** The HSB IP's `sys_init` module only forwards the writes and has no knowledge of the MAC's register map; the exact offsets depend on the MAC IP vendor, version, and which user block it is connected to.
+
+The HSB IP itself does not require *any* `init_reg[]` entries to function. The archetype examples write only HSB IP registers: most write the per-host Sensor TX UDP port registers (`0x0200_0024`, `0x0201_0024`, …), and the very-high-speed example instead writes the Sensor TX interface 0 output-enable bit at `0x0120_0000`. Omit these writes when the design does not use Sensor TX or host software programs these registers at runtime. Larger init sequences are project-side configuration of the surrounding Ethernet MAC IP, which lives outside the HSB IP boundary. In a generator profile, use `init_reg: []` to explicitly suppress system init when using any defaults or archetype samples that might otherwise carry example writes.
 
 ## Per-archetype templates
 
@@ -48,9 +49,9 @@ localparam logic [63:0] init_reg [`N_INIT_REG] = '{
 };
 ```
 
-### Minimal gateway (2 entries)
+### Minimal gateway (1 entry)
 
-Single host interface, single write — but you need both placeholder writes to keep the array a non-trivial example. In a real minimal-gateway design with one host you'd only need one entry:
+One host interface needs at most the host-0 write. The minimal-gateway archetype has no Sensor TX, so this write is optional; an RX-only design can leave `N_INIT_REG` undefined, because `HOLOLINK_top` instantiates the init block only under `ifdef N_INIT_REG`. Never define it as `0`.
 
 ```systemverilog
 `define N_INIT_REG 1
@@ -72,7 +73,7 @@ localparam logic [63:0] init_reg [`N_INIT_REG] = '{
 
 ### Very-high-speed (1 entry)
 
-The high-speed archetype's corpus example uses a vendor MAC IP that handles its own initialization — the HSB IP only writes a single high-speed-archetype boot register:
+The high-speed archetype's corpus example uses a vendor MAC IP that handles its own initialization, so `init_reg[]` holds one HSB IP write. It sets `tx_data_output_ena` (bit 0) in Sensor TX interface 0 control register 0, which enables Sensor TX data output at boot. Keep it only when `SENSOR_TX_IF_INST` is defined and output should be enabled before host software runs:
 
 ```systemverilog
 `define N_INIT_REG 1

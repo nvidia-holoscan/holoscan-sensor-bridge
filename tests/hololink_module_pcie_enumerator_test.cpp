@@ -2,7 +2,7 @@
  * SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  * SPDX-License-Identifier: Apache-2.0
  *
- * Hardware-free tests for the hsb_pcie module's sysfs/ioctl enumerator
+ * Hardware-free tests for the cpnxversa_100 module's sysfs/ioctl enumerator
  * (hololink_module/tools/pcie_device_info.hpp, private to hololink_pcie_identity): UUID text round trips, the
  * standardized section-F metadata table built from a hand-built
  * PcieDeviceInfo (peer_ip = BDF), scan_pcie_devices() against a fake
@@ -41,10 +41,8 @@ using hololink::module::EnumerationMetadata;
 namespace {
 
 // Byte order of the module UUID as the driver reports it: uuid[0..3] = HSB_UUID_3 MSB-first.
-constexpr pcie::Uuid MODULE_UUID_BYTES = {
-    0x58, 0xc1, 0x41, 0x9b, 0x1e, 0x7a, 0x41, 0x20,
-    0x95, 0xfd, 0x4e, 0xfc, 0x15, 0x61, 0x87, 0xc1
-};
+constexpr pcie::Uuid MODULE_UUID_BYTES = { { 0x58, 0xc1, 0x41, 0x9b, 0x1e, 0x7a, 0x41, 0x20,
+    0x95, 0xfd, 0x4e, 0xfc, 0x15, 0x61, 0x87, 0xc1 } };
 
 void write_file(const std::filesystem::path& path, const std::string& text)
 {
@@ -139,10 +137,10 @@ private:
 
 TEST(PcieEnumerator, UuidTextRoundTrip)
 {
-    EXPECT_EQ(pcie::uuid_to_text(MODULE_UUID_BYTES), pcie::HSB_PCIE_MODULE_UUID);
+    EXPECT_EQ(pcie::uuid_to_text(MODULE_UUID_BYTES), pcie::CPNXVERSA_100_MODULE_UUID);
 
     pcie::Uuid parsed {};
-    ASSERT_TRUE(pcie::uuid_from_text(pcie::HSB_PCIE_MODULE_UUID, parsed));
+    ASSERT_TRUE(pcie::uuid_from_text(pcie::CPNXVERSA_100_MODULE_UUID, parsed));
     EXPECT_EQ(parsed, MODULE_UUID_BYTES);
 
     // Upper-case and bare 32-digit forms parse to the same bytes; output is always canonical.
@@ -150,7 +148,7 @@ TEST(PcieEnumerator, UuidTextRoundTrip)
     EXPECT_EQ(parsed, MODULE_UUID_BYTES);
     ASSERT_TRUE(pcie::uuid_from_text("58c1419b1e7a412095fd4efc156187c1", parsed));
     EXPECT_EQ(parsed, MODULE_UUID_BYTES);
-    EXPECT_EQ(pcie::uuid_to_text(parsed), pcie::HSB_PCIE_MODULE_UUID);
+    EXPECT_EQ(pcie::uuid_to_text(parsed), pcie::CPNXVERSA_100_MODULE_UUID);
 
     // Arbitrary bytes round-trip through text.
     pcie::Uuid arbitrary {};
@@ -184,7 +182,7 @@ TEST(PcieEnumerator, ScanFakeSysfsTree)
     const std::filesystem::path device_dir = tree.add_pci_device("pci0005:00",
         { "0005:00:00.0", "0005:06:00.0" });
     tree.add_class_device(0, device_dir, /*with_bdf_attr=*/true, "0005:06:00.0",
-        pcie::HSB_PCIE_MODULE_UUID);
+        pcie::CPNXVERSA_100_MODULE_UUID);
 
     const std::vector<pcie::PcieDeviceInfo> devices
         = pcie::scan_pcie_devices(tree.sysfs_class(), tree.dev_dir());
@@ -200,7 +198,7 @@ TEST(PcieEnumerator, ScanFakeSysfsTree)
     EXPECT_EQ(d.root_complex, "pci0005:00");
     EXPECT_EQ(d.sysfs_path, device_dir.string());
     EXPECT_EQ(d.uuid, MODULE_UUID_BYTES);
-    EXPECT_EQ(d.uuid_text, pcie::HSB_PCIE_MODULE_UUID);
+    EXPECT_EQ(d.uuid_text, pcie::CPNXVERSA_100_MODULE_UUID);
     EXPECT_EQ(d.hsb_version, 0x2606u);
     EXPECT_EQ(d.hsb_date, 0x20260901u);
     EXPECT_EQ(d.requester_id, 0x0600u);
@@ -215,7 +213,7 @@ TEST(PcieEnumerator, ScanFakeSysfsTree)
 
     // The scan is keyed on the BDF; the node rides along.
     EXPECT_EQ(d.bdf, "0005:06:00.0");
-    EXPECT_EQ(d.uuid_text, pcie::HSB_PCIE_MODULE_UUID);
+    EXPECT_EQ(d.uuid_text, pcie::CPNXVERSA_100_MODULE_UUID);
 
     // The resolvers find the minor through the same tree -- here via the fast path
     // /sys/bus/pci/devices/<bdf>/hololink_pcie/hololink_pcie0 -- case-insensitively.
@@ -322,7 +320,7 @@ TEST(PcieEnumerator, ScanSkipsBrokenEntriesWithoutThrowing)
     FakeTree tree;
     const std::filesystem::path good_dir = tree.add_pci_device("pci0005:00",
         { "0005:00:00.0", "0005:06:00.0" });
-    tree.add_class_device(0, good_dir, true, "0005:06:00.0", pcie::HSB_PCIE_MODULE_UUID);
+    tree.add_class_device(0, good_dir, true, "0005:06:00.0", pcie::CPNXVERSA_100_MODULE_UUID);
 
     // hololink_pcie1: dangling `device` link, no bdf attribute -> skipped.
     const std::filesystem::path broken = tree.sysfs_class() / "hololink_pcie1";

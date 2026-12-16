@@ -2427,7 +2427,7 @@ void Vb1940Cam::setup_clock()
     // that rate (returns true) or rejects it (returns false). The
     // rate matches what the legacy driver's setup_clock pushes
     // through the chip's DEVICE_CONFIGURATION table.
-    if (!oscillator_->enable(25'000'000)) {
+    if (!oscillator_->enable(25'064'599)) {
         throw std::runtime_error(
             "While calling Vb1940Cam::setup_clock: oscillator rejected the "
             "VB1940's 25 MHz reference clock");
@@ -2932,8 +2932,8 @@ CalibrationData Vb1940Cam::parse_calibration_data(const std::vector<double>& dat
         calib.distortion_parameters[right][i] = data[16 + i];
     }
 
-    calib.R = { data[24], data[25], data[26] };
-    calib.T = { data[27], data[28], data[29] };
+    calib.R = { { data[24], data[25], data[26] } };
+    calib.T = { { data[27], data[28], data[29] } };
     return calib;
 }
 

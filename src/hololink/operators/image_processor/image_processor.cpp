@@ -501,7 +501,7 @@ holoscan::expected<void, holoscan::Error> ImageProcessorOp::compute_impl(holosca
 
     // Allocate an owned output tensor — input pool tensors are read-only under the receive lease.
     static constexpr DLDataType kUInt16 { static_cast<uint8_t>(kDLUInt), 16, 1 };
-    const std::array<int64_t, 3> out_shape { int64_t(height), int64_t(width), int64_t(components) };
+    const std::array<int64_t, 3> out_shape { { int64_t(height), int64_t(width), int64_t(components) } };
     static const bool trace = std::getenv("HOLOLINK_RX_TRACE") != nullptr;
     const auto alloc_begin = std::chrono::steady_clock::now();
     auto loan = output_tensor.allocate_tensor(holoscan::TensorLoanRequest { .shape = out_shape, .dtype = kUInt16 });

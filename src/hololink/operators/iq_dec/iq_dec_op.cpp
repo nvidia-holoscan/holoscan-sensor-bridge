@@ -112,7 +112,7 @@ holoscan::expected<void, holoscan::Error> IQDecoderOp::compute(holoscan::Executi
             fmt::format("Encoded tensor holds {} IQ samples, more than max_samples={}", samples, max_samples_) });
     }
 
-    const std::array<int64_t, 1> shape { static_cast<int64_t>(samples * 2) };
+    const std::array<int64_t, 1> shape { { static_cast<int64_t>(samples * 2) } };
     auto loan = output.allocate_tensor(holoscan::TensorLoanRequest { .shape = shape, .dtype = kFloat32 });
     if (!loan) {
         if (!is_output_pressure(loan.error())) {

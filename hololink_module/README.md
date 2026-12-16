@@ -545,8 +545,7 @@ The ctest entry `module_quad_imx274_player_test` (`tests/CMakeLists.txt`) runs t
 `module_quad_imx274_player` binary with `--frame-limit=10 --headless` and
 `--module-dir=$BUILD/lib/hololink/modules`, with a 120 s timeout. It is registered
 whenever that example target is built, which takes `HOLOLINK_BUILD_ROCE`,
-`HOLOLINK_BUILD_MODULE` and `HOLOLINK_MODULE_BUILD_OPERATORS` on, HoloViz and
-holoscan-vision found (`HOLOLINK_HAS_VIZ`, `HOLOLINK_HAS_BAYER_DEMOSAIC`), and examples
+`HOLOLINK_BUILD_MODULE` and `HOLOLINK_MODULE_BUILD_OPERATORS` on, and examples
 and tests enabled (`HOLOLINK_BUILD_EXAMPLES` and `HOLOLINK_BUILD_TESTS` on,
 `HOLOLINK_BUILD_ONLY_NATIVE` off); it doesn't need Python. The test SKIPS by default and
 runs only when the runtime opt-in env var
@@ -1153,7 +1152,7 @@ on-board reference clock during sensor configuration — applications no longer 
   under `data_plane_instance_id`, constructed with the board's `HololinkV1`.
 - `host/sensors/imx274/imx274_cam.{hpp,cpp}` and `python/sensors/imx274/imx274_cam.py` —
   `Imx274Cam` constructor takes a required `OscillatorInterfaceV1` after the
-  `HololinkInterface`. `configure(mode)` calls `oscillator->enable(25'000'000)` first
+  `HololinkInterface`. `configure(mode)` calls `oscillator->enable(24'000'000)` first
   and throws / raises if `enable` returns false.
 - `host/python/hololink_module_py.cpp` + `python/__init__.py` — `OscillatorInterface`
   bound for Python with `get_service` / `enable` / `get_caps` / `set_caps`;
@@ -1172,8 +1171,8 @@ on-board reference clock during sensor configuration — applications no longer 
 modules return `{}` / `false` today. Validating the requested rate against the
 hardware's actual capability is also deferred: `enable_clock(rate)` accepts whatever
 rate the first caller asks for and programs the chip via `DEVICE_CONFIGURATION`, so
-asking for a non-25-MHz rate first commits the chip to that label with the wrong
-register sequence. The IMX274 driver only ever asks for 25 MHz; once a different sensor
+asking for a non-24-MHz rate first commits the chip to that label with the wrong
+register sequence. The IMX274 driver only ever asks for 24 MHz; once a different sensor
 lands, the impl will need to validate against the chip's actual range.
 
 **Build commands.**
@@ -2914,9 +2913,8 @@ versus the receiver's device address + the fixed RoCEv2 port).
   pipelines driven through `LinuxReceiverOp` (drop-in swap for `RoceReceiverOp`); the
   Python players feed `configure_converter` through `examples/legacy_csi_converter.py`.
   `examples/CMakeLists.txt` builds the C++ players when `HOLOLINK_BUILD_MODULE` and
-  `HOLOLINK_MODULE_BUILD_OPERATORS` are on, `HOLOLINK_BUILD_ONLY_NATIVE` is off, and
-  HoloViz and holoscan-vision are found (`HOLOLINK_HAS_VIZ`,
-  `HOLOLINK_HAS_BAYER_DEMOSAIC`); they don't need `HOLOLINK_BUILD_ROCE`.
+  `HOLOLINK_MODULE_BUILD_OPERATORS` are on and `HOLOLINK_BUILD_ONLY_NATIVE` is off; they don't
+  need `HOLOLINK_BUILD_ROCE`.
 - `tests/CMakeLists.txt` — `module_linux_imx274_player_test` /
   `module_linux_vb1940_player_test` C++ smoke tests (registered whenever their example
   target is built, runtime-gated on `HOLOLINK_TEST_IMX274` / `HOLOLINK_TEST_VB1940`,
@@ -3168,10 +3166,7 @@ The sensor drivers and the runtime they need are now exported so an out-of-tree 
 can build against them:
 
 ```cmake
-find_package(Hololink REQUIRED)
-# the consumer finds CUDA / fmt itself — the package config carries no
-# find_dependency calls (project-wide convention; see HololinkConfig.cmake.in)
-find_package(CUDAToolkit REQUIRED)
+find_package(Hololink REQUIRED)  # also finds ZLIB, CUDAToolkit, fmt and holoscan
 target_link_libraries(my_app PRIVATE
     hololink::module                  # host runtime (Adapter, services, HSB logger)
     hololink::module::sensors::imx274 # or ::vb1940
@@ -3193,10 +3188,10 @@ like the legacy operator/sensor targets:
   trees.
 - `module/leopard_vb1940/CMakeLists.txt` — exports `hololink::leopard_vb1940::headers`
   (a PUBLIC usage requirement of the VB1940 driver) and installs its header tree.
-- No `find_dependency` is added to `HololinkConfig.cmake.in`: the existing package
-  already exports imported-target references (`holoscan::core`, `CUDA::*`,
-  `fmt::fmt-header-only`) without them, leaving the consumer responsible for those
-  `find_package` calls. The module follows suit.
+- `HololinkConfig.cmake.in` finds the packages behind the exported imported-target
+  references (`CUDA::*`, `fmt::fmt-header-only` and, except in native-only builds,
+  `holoscan::core` and `holoscan::visualization::*`), so consumers need no
+  `find_package` calls of their own.
 - Not (yet) exported: the Holoscan-coupled operators (`hololink::operators`) and
   per-board module `.so`s — out of scope for the sensor-driver surface.
 
@@ -4143,8 +4138,7 @@ listening for uevents, `Adapter::rescan()`, `Adapter::discovery_providers()`) ha
 again; `adapter.hpp` carries nothing PCIe-specific.
 
 PCIe endpoints reach the listener the same way Ethernet boards do. The `hololink_pcie` kernel
-driver (built from its own tree, `hsb_pcie/driver/`) runs one delayed work on the shared system
-workqueue that, once per
+driver (`src/ehsb/kmod`) runs one delayed work on the shared system workqueue that, once per
 second, synthesizes a 300-byte RFC 951 bootp announcement per bound endpoint -- the HSB vendor
 extension (`0xE0`, `'NVDA'`, enum version 2, the board UUID, `hsb_ip_version`) exactly as the
 Ethernet firmware sends it -- and injects it into the loopback interface with `netif_rx()`
@@ -4156,8 +4150,8 @@ it away from the daemon); the IP source is the BDF packed as `(domain << 16) | (
 devfn`, the same value as `ciaddr`; the local table's `broadcast 127.255.255.255 dev lo` route is
 attached so the frame passes with no sysctl changes. A raw listener bound to `127.0.0.1` rather
 than `INADDR_ANY` does not receive it; a userspace sender mimicking the driver sends to
-`127.255.255.255` with `SO_BROADCAST`). The layout is `hololink_module/module/hsb_pcie/hololink_pcie_bootp.h`,
-plain C over `__u8`; the driver tree carries a byte-identical copy, so
+`127.255.255.255` with `SO_BROADCAST`). The layout is `src/ehsb/kmod/include/hololink_pcie_bootp.h`,
+plain C over `__u8`, which the userspace build includes from there so
 `hololink_module_pcie_bootp_test` can pin it to the host parser without a kernel.
 
 The announcement's header says what the carrier is: `htype = 0x50` ('P'; Ethernet boards send
@@ -4169,7 +4163,7 @@ for older parsers. The vendor area follows the Ethernet firmware's layout to the
 7-byte serial is the endpoint's PCIe Device Serial Number when it has one (status bit1) or the
 `"PCIE"`+BDF placeholder, and bytes 45..54 carry a snapshot of the endpoint's PTP clock when the
 driver runs with `bootp_ptp=1` (status bit0); the parsers decode `ptp_timestamp_s/ns`,
-`bootp_psn` and `bootp_status` for Ethernet and PCIe alike. The `hsb_pcie` module (selected by
+`bootp_psn` and `bootp_status` for Ethernet and PCIe alike. The `cpnxversa_100` module (selected by
 the board UUID like any module) then stamps, inside `EnumerationInterfaceV1::update_metadata`
 -- which the Adapter runs *before* it matches `register_ip` / `wait_for_channel` subscribers --
 `pcie_bdf`, `pcie_domain/bus/device/function`, `transport = pcie`, and decides
@@ -4187,9 +4181,9 @@ publishing. `adapter_enumerator -d` dedups on the post-enrichment `peer_ip`, the
 
 ## The PCIe receiver is a module service
 
-**Implemented.** `PcieReceiverOp` no longer constructs the receive path itself. The `hsb_pcie`
+**Implemented.** `PcieReceiverOp` no longer constructs the receive path itself. The `cpnxversa_100`
 module publishes `PcieReceiverInterfaceV1` (`pcie_receiver.v1`, public header
-`hololink/module/hsb_pcie/pcie_receiver.hpp`, keyed `serial=<n>;data_channel=<k>` like the
+`hololink/module/cpnxversa_100/pcie_receiver.hpp`, keyed `serial=<n>;data_channel=<k>` like the
 channel) next to `PcieDataChannelInterfaceV1`, and the operator obtains it with
 `PcieReceiverInterfaceV1::get_service(metadata)` exactly as `RoceReceiverOp` obtains
 `RoceReceiverInterfaceV1`. The service object is also the `PcieReceiverAttachmentV1` the channel
@@ -4205,13 +4199,238 @@ throw rather than report a ring that does not exist.
 
 Consequently `hololink_module/host/pcie/` is gone: the receiver, its device access, the ring
 layout and the kernel driver's uapi / bootp mirrors all live under
-`hololink_module/module/hsb_pcie/` and compile into `hololink_58c1419b-....so` (the header-only
-pieces behind `hololink::hsb_pcie::abi_headers`, the backing behind `hololink::hsb_pcie::core`
+`hololink_module/module/cpnxversa_100/` and compile into `hololink_58c1419b-....so` (the header-only
+pieces behind `hololink::cpnxversa_100::abi_headers`, the backing behind `hololink::cpnxversa_100::core`
 for the tests). The sysfs/ioctl scan (`PcieDeviceInfo`) is private to `hololink_pcie_identity`
 under `hololink_module/tools/`; the application path discovers endpoints through bootp only. `hololink::operators` links only the header-only
-`hololink::hsb_pcie::headers`. A future PCIe FPGA revision with a different ring or metadata
+`hololink::cpnxversa_100::headers`. A future PCIe FPGA revision with a different ring or metadata
 layout ships a module publishing a different `PcieReceiverV1` subclass (the `make_device_access`
 / `make_backing` hooks), with no change on the host.
 
 **Build / test.** `-DHOLOLINK_BUILD_PCIE=ON`, then
-`ctest --test-dir <build> -R 'hololink_module_(hsb_pcie|pcie_|imx258)'`.
+`ctest --test-dir <build> -R 'hololink_module_(cpnxversa_100|pcie_|imx258)'`.
+
+## Modules link no Holoscan library; the Adapter survives a module that will not load
+
+A module `.so` must load on a host without the Holoscan SDK, and the Adapter must not die
+because of a board the application never asked about. Two changes:
+
+**`hololink::module_core` no longer links `hololink::operators::roce_receiver`.** That target holds
+both the ibverbs transport class (`hololink::operators::RoceReceiver`, which `RoceReceiverV1`
+wraps) and the Holoscan operator `RoceReceiverOp`, and its `base_receiver_op` dependency carries
+`holoscan::core` as a usage requirement. Linking it put the whole Holoscan SDK on every module's
+link line. `--as-needed` dropped the unused libraries on Holoscan SDK 5, but on Holoscan SDK 4
+the GXF libraries on that line re-exported yaml-cpp and libstdc++ symbols, the linker resolved
+them there, and every module recorded `DT_NEEDED libgxf_app.so` / `libgxf_std.so` without using
+Holoscan at all; once that SDK was removed from the host, those modules no longer loaded. The
+module code uses only the transport class and `RoceReceiverMetadata` (`roce_receiver_default.hpp`,
+`hsb_ip_2510_roce_receiver.hpp`), so `roce_receiver.cpp` is now compiled into `module_core`
+exactly as `linux_receiver.cpp` already was; its own needs are the CUDA driver, ibverbs
+(`find_package(ibverbs)`, PUBLIC because the header includes `<infiniband/verbs.h>`) and
+`hololink::core`. A module's link line now carries `libhololink_module_runtime.a`,
+`libhololink_module_core.a`, `libhololink_core.a`, `libibverbs.so` and the CUDA driver stub, and
+nothing else. `hololink_module_link_hygiene_test` (`tests/module_link_hygiene.sh`) fails the
+build's ctest run if any `hololink_<UUID>.so` under `lib/hololink/modules` records a `DT_NEEDED`
+on a Holoscan, GXF or host-side `libhololink` library, a stale file from another SDK's build
+included. Because those modules are linked with `--as-needed`, that alone only shows a Holoscan
+library on the link line once a symbol resolves there, so the same test also inspects
+`hololink_module_link_probe.so` (`tests/module_link_probe.cpp`): a one-function consumer of
+`hololink::module_core` linked with `--no-as-needed`, in which every library on `module_core`'s
+link interface is recorded whether used or not. That checks the target's interface itself, and
+catches a Holoscan library being re-added to it before any board module shows the symptom.
+
+**`Adapter::enumerate` reports a module it cannot load or run instead of throwing.** The
+enrichment step runs on the reactor thread for every bootp announcement any board on the
+network makes. When the `.so` for that UUID exists but does not `dlopen`, or its
+`update_metadata` throws or returns an error, the exception used to leave `on_bootp_fd_event`
+uncaught and terminate the process; whether a run survived depended on whether an unrelated
+board announced itself during `wait_for_channel`'s subscription window. The failure is now
+logged at error level once per UUID (debug level after that, since the device re-announces
+every second) and the announcement is dropped: raw subscribers have already seen it, the
+post-enrichment subscribers do not, and a caller waiting on that device sees its own timeout.
+`get_module()` and `use_sensor()`, which an application calls for a board it did ask about,
+still throw.
+
+## MSI-X vector layout -- control events on vector 0, an RX/TX pair per sensor from vector 8
+
+The endpoint bitfile now lays its MSI-X table out as vector 0 = control events (the PCIe
+counterpart of the Ethernet async-event datagram), vectors 1..7 reserved, and from vector 8
+one pair per sensor interface: `8 + 2n` for sensor n's RX (frame) completions, `9 + 2n` for
+its TX completions. The former convention (`vector == sensor`, transmit on `32 + sensor`) is
+gone.
+
+**Kernel driver (`src/ehsb/kmod`).** The layout is published as `HL_PCIE_MSIX_*` in
+`hololink_pcie_uapi.h` (`HL_PCIE_MSIX_SIF_RX_VECTOR(n)`, `..._TX_VECTOR(n)`,
+`HL_PCIE_MSIX_MIN_VECTORS` = 10). `hl_pcie_setup_irqs` asks for every vector the function
+advertises (`pci_msix_vec_count`, capped at the 72-entry table) with 10 as the floor instead
+of 33. When the host's MSI budget yields fewer than advertised the driver binds with what it
+got, logs `MSI-X UNDER-ALLOCATED` naming the last sensor interface that still has its pair, and
+its per-vector ioctls keep rejecting the vectors it did not get (`-EINVAL`). Both counts are
+reported: `hl_pcie_identity_info.num_msix_advertised` (the first formerly reserved word, 0 from
+an older driver) and sysfs `msix_vectors_advertised`.
+
+**cpnxversa_100 module.** `pcie_regs.hpp` mirrors the layout (`MSIX_CONTROL_EVENT_VECTOR`,
+`msix_sif_rx_vector`, `msix_sif_tx_vector`, `msix_sifs_served`; `static_assert`ed against the
+uapi in `pcie_device_access.cpp`). `use_sensor(n)` stamps `pcie_vector = 8 + 2n`;
+`PcieDataChannelV1` defaults to it and `PcieReceiverV1` refuses anything else; the backing
+receiver waits on and enables `RxRingConfig::vector` (new field) rather than the sensor
+index. Under-allocation is loud at every layer: `PcieHololink::start()` compares the
+allocation with the advertised count (`check_msix_allocation`), logs an error naming the
+sensors that can still be received, exposes `msix_vector_allocated(vector)`, and throws when
+not even vector 0 exists; `PcieReceiver::start()` fails with the same wording when its sensor's
+RX vector lies beyond the allocation; `hololink_pcie_identity` prints both counts and flags the
+shortfall.
+
+**Tests.** `hololink_module_cpnxversa_100_test` (`pcie_vector` 8 / 10, channel vectors, MSI-X
+entries `0x8080` / `0x80A0` untouched) and `hololink_module_pcie_receiver_test` (vector 10 for
+sensor 1 through `MSIX_INFO` / `MSIX_WAIT` / `MSIX_CTRL`; sensor 2 refused on a 12-vector
+allocation) pin the new numbering.
+
+## The PCIe module is `cpnxversa_100`
+
+The in-process PCIe module was `hsb_pcie`, a transport name. It is tagged to one board, the
+Lattice CertusPro-NX Versa carrier (`58c1419b-1e7a-4120-95fd-4efc156187c1`, the UUID its
+bitfile reports and the `.so` is named after), and the FPGA engineer's changes to that board's
+image -- the MSI-X layout above, the control-event ring next -- are board facts, not PCIe
+facts. The module, its directory, namespace, publisher, CMake targets, public include path,
+tests and `module_name` are therefore renamed to `cpnxversa_100`:
+
+| Before | After |
+|---|---|
+| `hololink_module/module/hsb_pcie/` | `hololink_module/module/cpnxversa_100/` |
+| `namespace hololink::module::hsb_pcie` | `namespace hololink::module::cpnxversa_100` |
+| `HsbPciePublisher` (`hsb_pcie_publisher.hpp`), `MODULE_NAME = "hsb_pcie"` | `CpnxVersa100Publisher` (`cpnxversa_100_publisher.hpp`), `MODULE_NAME = "cpnxversa_100"` |
+| `#include <hololink/module/hsb_pcie/pcie_receiver.hpp>` (and `pcie_data_channel.hpp`) | `#include <hololink/module/cpnxversa_100/...>` |
+| `hololink::hsb_pcie::headers` / `::abi_headers` / `::core` | `hololink::cpnxversa_100::headers` / `::abi_headers` / `::core` |
+| `HSB_PCIE_MODULE_UUID` | `CPNXVERSA_100_MODULE_UUID` |
+| `hololink_module_hsb_pcie_{test,hololink_test,policy_test,hardware_test}` | `hololink_module_cpnxversa_100_{...}` |
+
+Unchanged: the module `.so` filename (the board UUID), the metadata keys (`pcie_vector`,
+`pcie_bdf`, `transport=pcie`), the kernel driver (`hololink_pcie`, a transport driver), the
+transport-neutral host pieces (`PcieReceiverOp`, `PcieReceiverInterfaceV1`,
+`PcieDataChannelInterfaceV1`, `hololink_pcie_identity`) and `HOLOLINK_BUILD_PCIE`. References
+to the external bring-up tree (`hsb_pcie/hololink_pcie_bringup/`, `hsb_pcie/driver/`) keep
+that tree's name. The ctest pattern is now
+`-R 'hololink_module_(cpnxversa_100|pcie_|imx258)'`.
+
+## Control events over MSI-X vector 0 (`cpnxversa_100`)
+
+The Ethernet `Hololink` learns of control events -- GPIO edges, SIF frame start / end, the
+software event -- from a UDP datagram per event on the socket `start()` binds, and
+`async_event_thread()` calls the `AsyncEventListener`s registered with `on_async_event()`.
+The CertusPro-NX Versa bitfile delivers the same 18-byte record (active mask, state, 48-bit
+seconds, nanoseconds) by DMA into a host ring and raises MSI-X vector 0, the layout's
+control-event vector. `ControlEventRing` (`module/core_pcie/control_event_ring.{hpp,cpp}`)
+is that path: a 4 KiB coherent allocation through the driver, the three ring words
+(`CTRL_BUS_EVT_MEMWR_ADDR_LO/HI`, `CTRL_BUS_EVT_PCIE_CTRL` = requester id | `MSIX_ENABLE`)
+written on the endpoint directly, vector 0 enabled, a thread in `HL_PCIE_IOC_MSIX_WAIT` that
+drains the ring in order (synchronizing to the oldest record the first time, since the
+FPGA's write pointer is wherever the last owner left it), acknowledges each record
+(`CTRL_EVT_CLEAR` = mask, wait for `ACTIVE_EVENTS` to drop it, `CLEAR` = 0) and hands it to
+`PcieHololink::deliver_control_event`. `PcieHololink::start()` arms it right before
+`configure_hsb()`, `stop()` disarms it before closing the endpoint, `reset()` re-programs
+the three words `SYS_RST` cleared, and a `start()` that cannot arm it throws: there is no
+silent "no events" mode.
+
+What listeners see is unchanged: `deliver_control_event` calls the new
+`Hololink::dispatch_async_event(active, state, s, ns)` (the dispatch loop factored out of
+`async_event_thread`, `protected`), after running the software sequencer program at
+`APB_RAM[event]` for every fired event whose `CTRL_EVT_APB_INTERRUPT_EN` bit is set
+(`ApbSequencer::run_event`; on Ethernet the FPGA's own sequencer does that), `SW_EVENT`
+excepted because the seam already ran its program when the SDK wrote the register.
+`AsyncEventListener` is unchanged. An event with no listener callback (`SW_EVENT`,
+`I2C_BUSY`) can be observed through `PcieHololink::set_control_event_observer`, a
+module-local hook the self-tests use to count software-event edges.
+
+Address policy: `0x200-0x20F` (scratch, `RISING`, `FALLING`, `CLEAR`) is now forwarded to
+the FPGA, so `configure_apb_event` / `clear_apb_event` select and acknowledge events as on
+Ethernet; `0x210-0x223` stays host-side because on this bitfile those offsets are the ring's
+own words. `PcieEndpointInterface` gained `dma_alloc` / `dma_free` / `msix_enable` /
+`msix_wait`; `LoopbackPcieEndpoint` models them and the FPGA side (`raise_control_event`,
+`CLEAR` dropping `ACTIVE_EVENTS` bits, a `SW_EVENT` level change recorded when its edge is
+enabled), so seven new `hololink_module_cpnxversa_100_hololink_test` cases cover arm /
+disarm, delivery, acknowledge, wrap and synchronization, the software-event self-test, the
+sequencer-on-event path and re-arming after `reset()`. On the bench,
+`CpnxVersa100Hardware.ControlEventsArriveOverMsixVector0` toggles `CTRL_EVT_SW_EVENT` 40
+times and gets every edge back through vector 0 (mean write-to-callback latency 24-55 us on
+Thor with `0004:06:00.0`).
+
+## PCIe arm / disarm hardening (MitySOM-A5E four-camera stability)
+
+Four IMX477 streaming at once on the MitySOM-A5E, and run-to-run stability with one, turned
+up five facts about the PCIe data path that the receiver, the channel and the board module now
+act on (`docs/pcie_hololink_module_design.md`, "Hazards", has the evidence):
+
+- **The disarm gates the next frame, not the bytes in flight.** `PcieReceiver::close()` now
+  drains (one `MSIX_WAIT` for the frame the endpoint was on, bounded by two measured frame
+  periods), then watches the ring (canaries over the slot windows, a snapshot of the metadata
+  blocks, one interval, compare, up to 8 rounds) and *holds* a ring that is still being written
+  instead of freeing memory the endpoint writes to -- the mapping, device handle and memory are
+  parked for the life of the process. `PcieReceiverInterfaceV1::held()` is new; `PcieReceiverOp`
+  keeps a held ring's frame buffer. `HOLOLINK_PCIE_RX_DRAIN_MS` / `HOLOLINK_PCIE_RX_WATCH_MS`
+  override, 0 skips; `PcieReceiver::set_teardown_timing()` for tests.
+- **Oversize "unsync" frames dirty the neighbours' metadata padding.** The receiver zeroes the
+  padding (`0x30..0x7F`, which the endpoint never writes) of a written block that does not parse
+  and re-scans at once, and of every block a delivered oversize frame covered; a head the
+  endpoint did not write (flags word with upper bits set) is never delivered. Counters
+  `oversize_frames` / `padding_cleared` on the close line.
+- **A design that is never reset keeps the previous run's packetizer state.** The Ethernet
+  bring-up `SYS_RST` comes to PCIe on the board's word: `PcieBoardOptions::sys_rst_at_bringup`
+  (compile definition `HOLOLINK_PCIE_SYS_RST_AT_BRINGUP`, set by `module/mitysom_a5` whose
+  `0x2611` image comes back whole) makes `PcieHololink::start()` pulse `SYS_RST` and re-identify
+  before it programs anything, only when `DP_PKT_VIP_MASK` reads 0. `cpnxversa_100` stays off
+  and `reset()` keeps warning there. The `SYS_RST` choreography is shared with `reset()`
+  (`pulse_sys_rst_and_reidentify`).
+- **Reading the packetizer status with the camera stopped hangs the MitySOM's link.**
+  `PcieDataChannelV1::diagnostics()` reads `PACK_*` only under
+  `HOLOLINK_PCIE_PACKETIZER_STATUS_READABLE` (default 0, set by neither module) and reports
+  `pack_status_valid`.
+
+Kernel module (the `kmod:` commits on `core_pcie`): `hl_pcie_remove()` quiesces the endpoint in the
+same critical section that sets `dead`, so a `release()` that skips its own quiesce finds the
+engines stopped. Two processes on one endpoint still need `quiesce_on_release=0`.
+
+**Tests.** `hololink_module_pcie_receiver_test`: `PcieReceiverTeardown.*` (drain waits for the
+completion then releases, runs out its bound, is skipped when the vector was never enabled,
+follows the measured period; the watch releases a quiet ring and holds one still being written)
+and `PcieReceiverOverrun.*` (dirty padding cleared and the frame delivered; an oversize frame
+sweeps exactly the blocks it covered; an implausible head is not delivered).
+`hololink_module_cpnxversa_100_hololink_test`: `BringupReset*` (off by default; pulses and
+re-identifies before programming; skipped while a sensor is armed).
+`hololink_module_cpnxversa_100_test` asserts `pack_status_valid` is false on `cpnxversa_100`.
+
+## PCIe: `module/core_pcie` for what the boards share; the receive path is the host's
+
+## PCIe: `module/core_pcie` for what the boards share; the receiver's sources sit with the operators
+
+The PCIe transport was one directory, `module/cpnxversa_100/`, and every other PCIe board
+built its module from that board's sources. It is now laid out like the Ethernet side:
+
+| What | Where | Built into |
+|---|---|---|
+| Control plane (`PcieHololink`, `PcieEndpoint`, address policy, APB sequencer, control event ring, loopback endpoint), driver access (`PcieDeviceAccess`) | `module/core_pcie/` | `hololink::core_pcie::core` |
+| Per-module services `PcieHololinkV1`, `PcieDataChannelV1` and the publisher base `HsbPciePublisher` (`hsb_pcie_publisher.hpp`) | `module/core_pcie/` | each module, by `add_hololink_pcie_module()` |
+| Kernel ABI headers (`src/ehsb/kmod/include/`, no userspace copy; installed to `<prefix>/include/hololink/pcie/`) | as named | `hololink::core_pcie::kernel_abi` (exported) |
+| BAR0 map, sysfs helpers | `module/core_pcie/` | `hololink::core_pcie::abi_headers` (build tree only; links `kernel_abi`) |
+| Service interfaces `PcieDataChannelInterfaceV1` (+ `PcieReceiverAttachmentV1`), `PcieReceiverInterfaceV1` | `module/core_pcie/include/hololink/module/core_pcie/` | `hololink::core_pcie::headers` |
+| Receiver backing (`pcie::PcieReceiver`: `pcie_receiver`, `pcie_metadata_scan`, `pcie_rx_layout`) | `host/operators/` | `hololink::core_pcie::core` |
+| Receiver service `PcieReceiverV1` (`pcie_receiver_v1`) | `host/operators/` | each module, by `add_hololink_pcie_module()` |
+| `PcieReceiverOp` | `host/operators/` | `hololink::module::operators::hsdk5` |
+| A board's module entry | `module/<board>/` (`module/cpnxversa_100/module_entry.cpp`) | `add_hololink_pcie_module(NAME ... UUID ... SOURCES module_entry.cpp)` |
+
+The receiver's sources sit next to the operators, but they are still module code: `core_pcie`
+compiles them from `host/operators/` into every PCIe board's module, which publishes
+`PcieReceiverInterfaceV1` (`pcie_receiver.v1`) exactly as before, and `PcieReceiverOp` reaches
+it with `get_service(metadata)`. This is the arrangement of the RoCE receiver, whose source is
+in `src/hololink/operators/roce_receiver/` and is compiled into `module/core`.
+
+What changed beyond the paths:
+
+- The public namespace of the shared pieces is `hololink::module::core_pcie` (it was
+  `hololink::module::cpnxversa_100`); the internals keep `hololink::module::pcie`.
+- `HsbPciePublisher` is the base every PCIe board subclasses; `module_name()` is the board's.
+- The kernel driver's uapi / bootp headers are no longer mirrored: `hololink::core_pcie::kernel_abi`
+  puts `src/ehsb/kmod/include/` on the include path, and the configure-time mirror check in
+  `src/ehsb/kmod/CMakeLists.txt` is gone with the copies. The same target is exported and the
+  two headers are installed (by `module/core_pcie/CMakeLists.txt`, not by the kernel module's
+  build) to `<prefix>/include/hololink/pcie/`, so an installed consumer has them too.

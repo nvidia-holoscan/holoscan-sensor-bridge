@@ -218,11 +218,11 @@ namespace {
             {
                 auto channel = make_test_channel();
                 observed = channel;
-                const std::array handles {
+                const std::array<holoscan::authoring::ConstructorHandleAssignment, 2> handles { {
                     holoscan::authoring::ConstructorHandleAssignment { "data_channel",
                         channel_handle(std::move(channel)) },
                     holoscan::authoring::ConstructorHandleAssignment { "device_start", callback_handle([] {}) },
-                };
+                } };
                 const auto added = holoscan::authoring::add_registered_operator(
                     graph, row->get(), "receiver",
                     holoscan::authoring::OperatorConstructionInputs { .values = values, .handles = handles });
@@ -253,8 +253,8 @@ namespace {
         // operator's own development: BaseReceiverOp throws for a null channel, and an earlier version
         // that threw from discovery made holoscan.registry.operators() silently drop the operator from
         // Python's hololink.operators entirely.
-        const std::array values { integer_assignment("frame_size", 1024),
-            integer_assignment("frame_context", 0) };
+        const std::array<holoscan::authoring::ParameterAssignment, 2> values { { integer_assignment("frame_size", 1024),
+            integer_assignment("frame_context", 0) } };
         check_receiver_handle_row("hololink.operators.LinuxReceiverOp", values);
     }
 
@@ -265,11 +265,11 @@ namespace {
             "hololink.operators.LinuxReceiverOp");
         ASSERT_TRUE(row);
         holoscan::Graph graph { "operator-catalog-receiver-without-context" };
-        const std::array values { integer_assignment("frame_size", 1024) };
-        const std::array handles {
+        const std::array<holoscan::authoring::ParameterAssignment, 1> values { { integer_assignment("frame_size", 1024) } };
+        const std::array<holoscan::authoring::ConstructorHandleAssignment, 1> handles { {
             holoscan::authoring::ConstructorHandleAssignment { "data_channel",
                 channel_handle(make_test_channel()) },
-        };
+        } };
         const auto rejected = holoscan::authoring::add_registered_operator(
             graph, row->get(), "receiver",
             holoscan::authoring::OperatorConstructionInputs { .values = values, .handles = handles });
@@ -283,12 +283,12 @@ namespace {
     // (matches linux_coe_receiver's own CMake: no special external dependency).
     TEST(OperatorCatalog, LinuxCoeReceiverOpTakesItsChannelAndCallbacksAsConstructorHandles)
     {
-        const std::array values {
+        const std::array<holoscan::authoring::ParameterAssignment, 3> values { {
             integer_assignment("frame_size", 1024),
             integer_assignment("frame_context", 0),
             holoscan::authoring::ParameterAssignment {
                 "coe_interface", holoscan::authoring::ParameterValue::from(std::string_view { "eth0" }) },
-        };
+        } };
         check_receiver_handle_row("hololink.operators.LinuxCoeReceiverOp", values);
     }
 
@@ -297,8 +297,8 @@ namespace {
     // HOLOLINK_BUILD_ROCE, so the row only exists in that configuration.
     TEST(OperatorCatalog, RoceReceiverOpTakesItsChannelAndCallbacksAsConstructorHandles)
     {
-        const std::array values { integer_assignment("frame_size", 1024),
-            integer_assignment("frame_context", 0) };
+        const std::array<holoscan::authoring::ParameterAssignment, 2> values { { integer_assignment("frame_size", 1024),
+            integer_assignment("frame_context", 0) } };
         check_receiver_handle_row("hololink.operators.RoceReceiverOp", values);
     }
 
@@ -312,12 +312,12 @@ namespace {
             "hololink.operators.RoceReceiverOp");
         ASSERT_TRUE(row);
         holoscan::Graph graph { "operator-catalog-roce-receiver-device" };
-        const std::array values { integer_assignment("frame_size", 1024),
-            integer_assignment("frame_context", 0) };
-        const std::array handles {
+        const std::array<holoscan::authoring::ParameterAssignment, 2> values { { integer_assignment("frame_size", 1024),
+            integer_assignment("frame_context", 0) } };
+        const std::array<holoscan::authoring::ConstructorHandleAssignment, 1> handles { {
             holoscan::authoring::ConstructorHandleAssignment { "data_channel",
                 channel_handle(make_test_channel("127.0.0.1")) },
-        };
+        } };
         const auto added = holoscan::authoring::add_registered_operator(
             graph, row->get(), "receiver",
             holoscan::authoring::OperatorConstructionInputs { .values = values, .handles = handles });
@@ -342,12 +342,21 @@ namespace {
         session.wait();
         EXPECT_EQ(session.termination(), holoscan::RunTermination::kFailed);
         std::string diagnostics;
+        bool reported = false;
         for (const auto& diagnostic : session.diagnostics()) {
             diagnostics += holoscan::format_diagnostic(diagnostic, plan.graph());
             diagnostics += '\n';
+            if (diagnostic.detail) {
+                const auto matches = [](const auto& error) {
+                    return error.message.find("No InfiniBand device is bound to interface \"lo\"") != std::string::npos;
+                };
+                reported = reported || matches(diagnostic.detail->error);
+                for (const auto& cause : diagnostic.detail->causes) {
+                    reported = reported || matches(cause);
+                }
+            }
         }
-        EXPECT_NE(diagnostics.find("No InfiniBand device is bound to interface \"lo\""), std::string::npos)
-            << diagnostics;
+        EXPECT_TRUE(reported) << diagnostics;
     }
 #endif // HOLOLINK_BUILD_ROCE
 
@@ -375,7 +384,7 @@ namespace {
     // valid. frame_size_bytes selects the opaque capture mode, which needs no geometry.
     TEST(OperatorCatalog, FusaCoeCaptureOpTakesItsChannelAndCallbacksAsConstructorHandles)
     {
-        const std::array values { integer_assignment("frame_size_bytes", 1024) };
+        const std::array<holoscan::authoring::ParameterAssignment, 1> values { { integer_assignment("frame_size_bytes", 1024) } };
         check_receiver_handle_row("hololink.operators.FusaCoeCaptureOp", values);
     }
 #endif // HOLOLINK_BUILD_FUSA
@@ -412,7 +421,6 @@ namespace {
     }
 #endif // HOLOLINK_BUILD_ARGUS_ISP
 
-#ifdef HOLOLINK_HAS_IMGUI
     TEST(OperatorCatalog, ResolvesSignalGeneratorOpByRegistryName)
     {
         ASSERT_TRUE(register_hololink_operator_catalog());
@@ -547,7 +555,6 @@ namespace {
         auto discovery = row->get().add_to_graph_from_assignments(graph, "signal_viewer", {});
         EXPECT_TRUE(discovery) << discovery.error().message;
     }
-#endif // HOLOLINK_HAS_IMGUI
 
 } // namespace
 } // namespace hololink::operators

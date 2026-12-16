@@ -52,22 +52,13 @@ hsb-ip-def/
 └── scripts/                # validator, generator, comparer + lib/
 ```
 
-## Refreshing the example metadata
+## Example metadata
 
-The bundled `assets/metadata/corpus.json` and `assets/metadata/corpus-stats.json` are produced by `scripts/build_corpus_metadata.py` from a curated set of example `HOLOLINK_def.svh` files. They ship inside the skill as static data — **runtime usage of the skill never re-touches the source files**. The metadata is for maintaining the example library, not for warning that a legal user value differs from an example.
-
-Re-run only when the example set intentionally changes:
-
-```bash
-scripts/build_corpus_metadata.py \
-    /path/to/project1/top/HOLOLINK_def.svh \
-    /path/to/project2/top/HOLOLINK_def.svh \
-    ...
-# regenerated assets/metadata/corpus.json + assets/metadata/corpus-stats.json
-git add assets/metadata/ && git commit -m "Refresh example metadata"
-```
-
-The script anonymizes on the way in: UUIDs are redacted, project names and paths are stripped, only macro values survive.
+The bundled `assets/metadata/corpus.json` and
+`assets/metadata/corpus-stats.json` are static, anonymized maintenance data.
+Runtime skill usage never reads source project files to rebuild them. Refresh
+these snapshots only through the team's reviewed offline maintenance process;
+do not use their value frequencies as user guidance.
 
 ## Documentation
 
@@ -81,14 +72,7 @@ The script anonymizes on the way in: UUIDs are redacted, project names and paths
 | [references/top-port-map.md](references/top-port-map.md) | `HOLOLINK_top` ports grouped by gating macro |
 | [references/advanced-macros.md](references/advanced-macros.md) | Advanced IP macros (CDC tightening, RAM overrides, feature disables) |
 
-## Public-doc baseline
-
-The skill is written against the public HSB user guide:
-
-- [docs/user_guide/ip_integration.md](https://github.com/nvidia-holoscan/holoscan-sensor-bridge/blob/release-2.6.0-EA/docs/user_guide/ip_integration.md)
-- [docs/user_guide/port_description.md](https://github.com/nvidia-holoscan/holoscan-sensor-bridge/blob/release-2.6.0-EA/docs/user_guide/port_description.md)
-
-Where the bundled references conflict with the public docs, follow the bundled references — conflicts are noted inline.
+The public HSB user-guide baseline and its precedence rule are in [references/macro-reference.md](references/macro-reference.md).
 
 ## License
 

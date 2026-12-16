@@ -232,7 +232,7 @@ public:
         if (static_cast<std::size_t>(in.nbytes()) < pixels)
             return {}; // Short frame -- drop it. Holoviz can't render a partial image.
 
-        const std::array<int64_t, 3> out_shape { height, width, 3 };
+        const std::array<int64_t, 3> out_shape { { height, width, 3 } };
         auto loan = output.allocate_tensor(holoscan::TensorLoanRequest {
             .shape = out_shape,
             .dtype = DLDataType { static_cast<uint8_t>(kDLUInt), 8, 1 },

@@ -3,171 +3,87 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-// PcieReceiverOp: PCIe receiver operator, the shape of roce_receiver_op.cpp: V1 services
-// from the enumeration metadata, AsynchronousCondition driven compute, RAII stop. Both
-// halves of the data path are hsb_pcie module services reached through get_service --
-// PcieReceiverInterfaceV1 (the ring, the dma-buf mapping, the MSI-X completion wait) and
-// PcieDataChannelInterfaceV1 (the endpoint's registers: attach_receiver / detach_receiver,
-// like the RoCE channel). This operator owns the frame buffer, the monitor thread and the
-// Holoscan plumbing, and nothing PCIe-specific below the service interfaces. No legacy core.
+// PcieReceiverOp: PCIe receiver operator on the module BaseReceiverOp, the shape of
+// roce_receiver_op.cpp: V1 services from the enumeration metadata, notification-driven
+// compute, RAII stop. Both halves of the data path are services of the board's module, reached
+// through get_service -- PcieReceiverInterfaceV1 (the ring, the dma-buf mapping, the MSI-X
+// completion wait) and PcieDataChannelInterfaceV1 (the endpoint's registers: attach_receiver /
+// detach_receiver, like the RoCE channel). This operator owns the frame buffer, the monitor
+// thread and the Holoscan plumbing, and nothing PCIe-specific below the service interfaces.
 
 #include "hololink/module/operators/pcie_receiver_op.hpp"
+#include "hololink/module/operators/base_receiver_op.inl"
 
-#include <climits>
+#include <chrono>
 #include <cstdint>
-#include <exception>
-#include <functional>
+#include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <thread>
 #include <utility>
+#include <vector>
 
 #include <unistd.h> // getpagesize
 
 #include <cuda.h>
 
 #include <fmt/format.h>
-#include <gxf/std/tensor.hpp>
-#include <yaml-cpp/yaml.h>
 
 #include "hololink/module/adapter.hpp" // Adapter::get_adapter / get_module
+#include "hololink/module/core_pcie/pcie_data_channel.hpp"
+#include "hololink/module/core_pcie/pcie_receiver.hpp"
 #include "hololink/module/cuda_unique.hpp" // HOLOLINK_MODULE_CUDA_CHECK
-#include "hololink/module/hsb_pcie/pcie_data_channel.hpp"
-#include "hololink/module/hsb_pcie/pcie_receiver.hpp"
 #include "hololink/module/logging.hpp" // HSB_LOG_INFO
 #include "hololink/module/module.hpp"
 #include "hololink/module/page_size.hpp" // PAGE_SIZE, round_up
 #include "hololink/module/receiver_memory_descriptor.hpp"
 #include "hololink/module/status.h"
 
-// See roce_receiver_op.cpp: these YAML converters exist only to satisfy
-// Holoscan's register_converter<T>() requirement; the actual binding
-// happens through the C++ holoscan::Arg path and never invokes these.
-#define HOLOLINK_MODULE_YAML_CONVERTER_UNSUPPORTED(TYPE)                                    \
-    template <>                                                                             \
-    struct YAML::convert<TYPE> {                                                            \
-        static Node encode(TYPE&) { throw std::runtime_error("Unsupported"); }              \
-        static bool decode(const Node&, TYPE&) { throw std::runtime_error("Unsupported"); } \
-    };
-
-HOLOLINK_MODULE_YAML_CONVERTER_UNSUPPORTED(hololink::module::EnumerationMetadata);
-HOLOLINK_MODULE_YAML_CONVERTER_UNSUPPORTED(CUcontext);
-HOLOLINK_MODULE_YAML_CONVERTER_UNSUPPORTED(std::function<void()>);
-HOLOLINK_MODULE_YAML_CONVERTER_UNSUPPORTED(
-    std::function<std::string(const std::string&)>);
-
 namespace hololink::module::operators {
 
 namespace {
+    /// Frame buffers of rings PcieReceiverInterfaceV1::close() held: kept until the process
+    /// exits, like the mappings over them (see PcieReceiverInterfaceV1::held).
+    void keep_held_frame_buffer(std::shared_ptr<hololink::module::ReceiverMemoryDescriptor> buffer)
+    {
+        static std::mutex mutex;
+        static std::vector<std::shared_ptr<hololink::module::ReceiverMemoryDescriptor>> held;
+        std::lock_guard<std::mutex> lock(mutex);
+        held.push_back(std::move(buffer));
+    }
 
-    constexpr unsigned GET_NEXT_FRAME_TIMEOUT_MS = 1000;
+    // TEMPORARY WORKAROUND, to be removed once the endpoint design makes the disarm safe at
+    // any time. Clearing a sensor's DP_PKT_VIP_MASK bit while that sensor's last packets are
+    // still moving through the design has broken the endpoint's PCIe link (Bad TLPs, then a
+    // completion timeout and DPC containment; observed on the MitySOM-A5E image 0x2611 when
+    // the clear came about a millisecond behind the camera's standby). Waiting between the
+    // device stop and the disarm avoids it: 50 ms was the value tested, at 60 fps. This is
+    // three frame periods at 30 fps; a slower sensor gets fewer.
+    constexpr std::chrono::milliseconds DEVICE_STOP_TO_DISARM_SETTLE { 100 };
+} // namespace
+
+namespace {
+
     constexpr const char* PEER_IP_KEY = "peer_ip";
     constexpr const char* SENSOR_KEY = "sensor";
 
-    using hololink::module::hsb_pcie::PCIE_RX_METADATA_BYTES;
-    using hololink::module::hsb_pcie::PcieDataChannelInterfaceV1;
-    using hololink::module::hsb_pcie::PcieReceiverFrameInfoV1;
-    using hololink::module::hsb_pcie::PcieReceiverInterfaceV1;
+    using hololink::module::core_pcie::PCIE_RX_METADATA_BYTES;
+    using hololink::module::core_pcie::PcieDataChannelInterfaceV1;
+    using hololink::module::core_pcie::PcieReceiverFrameInfoV1;
+    using hololink::module::core_pcie::PcieReceiverInterfaceV1;
 
 } // namespace
 
-void PcieReceiverOp::setup(holoscan::OperatorSpec& spec)
+void PcieReceiverOp::start_receiver()
 {
-    spec.output<holoscan::gxf::Entity>("output");
-
-    register_converter<EnumerationMetadata>();
-    register_converter<CUcontext>();
-    register_converter<size_t>();
-    register_converter<std::function<void()>>();
-    register_converter<std::function<std::string(const std::string&)>>();
-
-    spec.param(metadata_, "enumeration_metadata", "EnumerationMetadata",
-        "Enumeration metadata for the channel; peer_ip is the endpoint's PCI address "
-        "(DDDD:BB:DD.F). The receiver and data-channel services are resolved from it "
-        "(PcieReceiverInterfaceV1 / PcieDataChannelInterfaceV1::get_service)");
-    spec.param(frame_context_, "frame_context", "FrameContext",
-        "CUDA context for the frame memory");
-    spec.param(frame_size_, "frame_size", "FrameSize",
-        "Bytes the endpoint writes per frame: the CSI converter's length "
-        "(CsiToBayerOp::get_csi_length), as for RoceReceiverOp");
-    spec.param(device_start_, "device_start", "DeviceStart",
-        "Callback fired after the channel is attached and armed and the monitor is running — "
-        "the sensor's start hook lives here",
-        std::function<void()> {});
-    spec.param(device_stop_, "device_stop", "DeviceStop",
-        "Callback fired before the channel is detached (disarmed) — the sensor's stop hook "
-        "lives here",
-        std::function<void()> {});
-    spec.param(out_tensor_name_, "out_tensor_name", "OutTensorName",
-        "Name to give the emitted frame tensor. Defaults to \"\".",
-        std::string {});
-    spec.param(rename_metadata_, "rename_metadata", "RenameMetadata",
-        "Optional function mapping each emitted metadata key to a new name (e.g. a "
-        "per-leg prefix). Defaults to identity.",
-        std::function<std::string(const std::string&)> {});
-
-    spec.param(sensor_, "sensor", "Sensor",
-        "Sensor interface index; also selects the PCIE_DP block and MSI-X vector. "
-        "-1 reads the metadata's 'sensor' key; an explicit value must match the channel "
-        "the metadata resolves to (Adapter::use_sensor).",
-        int32_t { -1 });
-
-    spec.param(pages_, "pages", "Pages",
-        "Number of frame pages the endpoint cycles through (the receive ring)", uint32_t { 4 });
-    spec.param(chunk_pages_, "chunk_pages", "ChunkPages",
-        "Data TLP size in 128-byte pages (DP_PKT_LEN, shared by every sensor on the "
-        "endpoint); 1 gives maximum-size TLPs. Passed to the channel's attach_receiver.",
-        uint32_t { 1 });
-    // compute() is driven by an AsynchronousCondition the monitor thread
-    // signals on each new frame, so it never blocks waiting for one.
-    auto* frag = fragment();
-    frame_ready_condition_ = frag->make_condition<holoscan::AsynchronousCondition>(
-        "frame_ready_condition");
-    add_arg(frame_ready_condition_);
-    frame_ready_condition_->event_state(holoscan::AsynchronousEventState::WAIT);
-}
-
-PcieReceiverOp::~PcieReceiverOp() = default;
-
-void PcieReceiverOp::frame_ready()
-{
-    // Invoked from the monitor thread when a frame lands. running_ guards
-    // against a late signal re-arming a condition stop() has retired.
-    if (frame_ready_condition_ && running_.load()) {
-        frame_ready_condition_->event_state(holoscan::AsynchronousEventState::EVENT_DONE);
-    }
-}
-
-void PcieReceiverOp::start()
-{
-    // Cache the (possibly renamed) metadata key names once, so compute()
-    // does no per-frame string work.
-    auto rename = rename_metadata_.get();
-    if (!rename) {
-        rename = [](const std::string& name) { return name; };
-    }
-    flags_key_ = rename("flags");
-    psn_key_ = rename("psn");
-    crc_key_ = rename("crc");
-    frame_number_key_ = rename("frame_number");
-    timestamp_s_key_ = rename("timestamp_s");
-    timestamp_ns_key_ = rename("timestamp_ns");
-    bytes_written_key_ = rename("bytes_written");
-    metadata_s_key_ = rename("metadata_s");
-    metadata_ns_key_ = rename("metadata_ns");
-    received_s_key_ = rename("received_s");
-    received_ns_key_ = rename("received_ns");
-    frame_memory_key_ = rename("frame_memory");
-    page_number_key_ = rename("page_number");
-    dropped_key_ = rename("dropped");
-    frames_key_ = rename("frames");
+    const auto& p = this->params();
 
     // peer_ip comes first: without it nothing else here can be reached, and the error
     // should name the missing key rather than a downstream symptom. Resolving it to a
     // device node (and finding nothing bound to the BDF) is the receiver service's job.
-    const EnumerationMetadata& metadata = metadata_.get();
-    if (!metadata.contains(PEER_IP_KEY)
-        || metadata.get<std::string>(PEER_IP_KEY, std::string {}).empty()) {
+    if (!metadata_.contains(PEER_IP_KEY)
+        || metadata_.get<std::string>(PEER_IP_KEY, std::string {}).empty()) {
         throw std::runtime_error(fmt::format(
             "PcieReceiverOp: enumeration metadata has no '{}' key; on the PCIe transport it "
             "carries the endpoint's PCI address (DDDD:BB:DD.F) and is required to open the "
@@ -177,10 +93,10 @@ void PcieReceiverOp::start()
 
     // Sensor index: explicit parameter, else the supplement's per-sensor stamping.
     uint32_t sensor = 0;
-    if (sensor_.get() >= 0) {
-        sensor = static_cast<uint32_t>(sensor_.get());
-    } else if (metadata.contains(SENSOR_KEY)) {
-        const int64_t value = metadata.get<int64_t>(SENSOR_KEY);
+    if (p.sensor >= 0) {
+        sensor = static_cast<uint32_t>(p.sensor);
+    } else if (metadata_.contains(SENSOR_KEY)) {
+        const int64_t value = metadata_.get<int64_t>(SENSOR_KEY);
         if (value < 0) {
             throw std::runtime_error(fmt::format(
                 "PcieReceiverOp: metadata '{}' = {} is not a valid sensor index", SENSOR_KEY, value));
@@ -198,15 +114,15 @@ void PcieReceiverOp::start()
     // endpoint cycles through `pages` of them. The frame size is the CSI converter's length;
     // what the bytes hold is not this operator's concern. The receiver validates the rest
     // (page count, 32-bit frame size, alignment) in start().
-    const size_t frame_size = frame_size_.get();
+    const size_t frame_size = p.frame_size;
     if (frame_size == 0) {
         throw std::runtime_error("PcieReceiverOp: frame_size must be positive (pass the CSI "
-                                 "converter's length, CsiToBayerOp::get_csi_length)");
+                                 "converter's length)");
     }
     const size_t metadata_address = hololink::module::round_up(frame_size, hololink::module::PAGE_SIZE);
     const size_t page_size = metadata_address
         + hololink::module::round_up(PCIE_RX_METADATA_BYTES, hololink::module::PAGE_SIZE);
-    const uint32_t pages = pages_.get();
+    const uint32_t pages = p.pages;
     const size_t buffer_size = hololink::module::round_up(page_size * pages, getpagesize());
 
     // Resolve the supplement module that handled this metadata's enumeration, then the V1
@@ -222,9 +138,9 @@ void PcieReceiverOp::start()
     //     endpoint writes; optional because a carrier module without one just falls back to
     //     the receiver's own parser.
     auto& adapter = hololink::module::Adapter::get_adapter();
-    auto module = adapter.get_module(metadata);
-    channel_ = PcieDataChannelInterfaceV1::get_service(metadata);
-    receiver_ = PcieReceiverInterfaceV1::get_service(metadata);
+    auto module = adapter.get_module(metadata_);
+    channel_ = PcieDataChannelInterfaceV1::get_service(metadata_);
+    receiver_ = PcieReceiverInterfaceV1::get_service(metadata_);
     frame_metadata_ = hololink::module::FrameMetadataInterfaceV1::get_service(module, true);
     if (channel_->sensor() != sensor) {
         throw std::runtime_error(fmt::format(
@@ -240,35 +156,57 @@ void PcieReceiverOp::start()
             sensor, receiver_->sensor(), sensor));
     }
 
-    emitted_frame_bytes_ = frame_size;
     HSB_LOG_INFO("PcieReceiverOp: {} sensor {} frame_size={:#x} page_size={:#x} pages={} "
                  "buffer_size={:#x}",
         receiver_->description(), sensor, frame_size, page_size, pages, buffer_size);
 
-    // Device memory on every GPU: the receiver dma-buf exports this buffer to the endpoint
-    // (cuMemGetHandleForAddressRange), which only device allocations support. The
-    // descriptor's automatic placement would pick cuMemHostAlloc on an integrated GPU and
-    // the export would fail before the driver is reached.
-    frame_buffer_ = std::make_shared<hololink::module::ReceiverMemoryDescriptor>(
-        frame_context_.get(), buffer_size,
-        hololink::module::ReceiverMemoryDescriptor::Placement::Device);
-    const uint64_t buffer = frame_buffer_->get();
-
-    // Drop any timeout/frame counters left over from a prior run.
-    ingress_stall_.reset();
-
-    running_ = true;
-    // Register the frame-ready callback before the monitor thread starts so no frame slips
-    // through before the condition is armed. The service keeps the callback until it is
-    // replaced and outlives this operator, and the callback captures `this`: every exit
-    // from here on -- the failures below and stop()'s Cleanup -- clears it again, so a
-    // later user of the same per-channel service cannot be called back into a destroyed
-    // operator.
-    if (frame_ready_condition_) {
-        receiver_->set_frame_ready([this]() { frame_ready(); });
+    // Where the ring lives depends on whether frame_context's GPU can hand its memory to the
+    // endpoint. A discrete GPU that reports CU_DEVICE_ATTRIBUTE_DMA_BUF_SUPPORTED gets a
+    // device allocation the receiver exports -- Placement::Device, because the descriptor's
+    // automatic cuMemHostAlloc choice on an integrated GPU cannot be exported; if the export
+    // is refused anyway, start() is retried as below. An integrated GPU (Thor reports 0, Orin
+    // reports 1, neither exports) has the receiver allocate coherent host memory through the
+    // driver and map it into the GPU. The base copies each frame out
+    // of the ring into a pool tensor on either path.
+    HOLOLINK_MODULE_CUDA_CHECK(cuCtxSetCurrent(p.frame_context));
+    CUdevice cu_device = 0;
+    HOLOLINK_MODULE_CUDA_CHECK(cuCtxGetDevice(&cu_device));
+    int dmabuf_attribute = 0;
+    int integrated = 0;
+    HOLOLINK_MODULE_CUDA_CHECK(cuDeviceGetAttribute(
+        &dmabuf_attribute, CU_DEVICE_ATTRIBUTE_DMA_BUF_SUPPORTED, cu_device));
+    HOLOLINK_MODULE_CUDA_CHECK(
+        cuDeviceGetAttribute(&integrated, CU_DEVICE_ATTRIBUTE_INTEGRATED, cu_device));
+    // The attribute alone is not trusted: an integrated GPU can report 1 (Orin) yet fail
+    // cuMemGetHandleForAddressRange with CUDA_ERROR_INVALID_VALUE, and Thor reports 0. No
+    // integrated GPU is known to export, and its host memory is already GPU-visible, so
+    // it takes the endpoint-allocated ring.
+    int dmabuf_supported = dmabuf_attribute && !integrated;
+    char device_name[128] = {};
+    HOLOLINK_MODULE_CUDA_CHECK(cuDeviceGetName(device_name, sizeof(device_name), cu_device));
+    uint64_t buffer = 0;
+    if (dmabuf_supported) {
+        frame_buffer_ = std::make_shared<hololink::module::ReceiverMemoryDescriptor>(
+            p.frame_context, buffer_size,
+            hololink::module::ReceiverMemoryDescriptor::Placement::Device);
+        buffer = frame_buffer_->get();
+    } else {
+        HSB_LOG_INFO("PcieReceiverOp: {} will not dma-buf export CUDA memory "
+                     "(DMA_BUF_SUPPORTED = {}, INTEGRATED = {}); the ring is coherent host "
+                     "memory allocated through {} and mapped into the GPU",
+            device_name, dmabuf_attribute, integrated, receiver_->description());
     }
+
+    // Register the frame-ready callback before the monitor thread starts so no frame slips
+    // through before the notification is armed. The service keeps the callback until it is
+    // replaced and outlives this operator, and the callback captures `this`: every exit
+    // from here on -- the failures below and stop_receiver()'s Cleanup -- clears it again, so
+    // a later user of the same per-channel service cannot be called back into a destroyed
+    // operator.
+    receiver_->set_frame_ready([this]() { this->frame_ready(); });
+    // For a failure before the channel is asked to attach: nothing is armed, so the receiver
+    // is closed on the spot.
     const auto fail_start = [this](const std::string& message) {
-        running_ = false;
         receiver_->set_frame_ready({});
         receiver_->close();
         throw std::runtime_error(message);
@@ -279,69 +217,91 @@ void PcieReceiverOp::start()
     // from it and arms. start() zeroes every page's metadata block with cuMemsetD8 and needs
     // frame_context current on this thread; bind it explicitly rather than rely on the
     // allocation above having left it current.
-    HOLOLINK_MODULE_CUDA_CHECK(cuCtxSetCurrent(frame_context_.get()));
-    const hololink_module_status_t start_status
-        = receiver_->start(buffer, buffer_size, frame_size, page_size, pages);
+    HOLOLINK_MODULE_CUDA_CHECK(cuCtxSetCurrent(p.frame_context));
+    hololink_module_status_t start_status = dmabuf_supported
+        ? receiver_->start(buffer, buffer_size, frame_size, page_size, pages)
+        : receiver_->start_endpoint_allocated(frame_size, page_size, pages);
+    if (dmabuf_supported && start_status != HOLOLINK_MODULE_OK) {
+        // The export can still be refused (a driver that advertises dma-buf but cannot
+        // export this allocation): drop the device buffer and let the receiver allocate.
+        HSB_LOG_WARN("PcieReceiverOp: receiver->start on {} sensor {} returned status {}; "
+                     "retrying with a ring the endpoint's driver allocates",
+            receiver_->description(), sensor, start_status);
+        receiver_->close();
+        frame_buffer_.reset();
+        HOLOLINK_MODULE_CUDA_CHECK(cuCtxSetCurrent(p.frame_context));
+        start_status = receiver_->start_endpoint_allocated(frame_size, page_size, pages);
+    }
     if (start_status != HOLOLINK_MODULE_OK) {
         fail_start(fmt::format(
-            "While starting PcieReceiverOp: receiver->start on {} sensor {} returned status {}",
-            receiver_->description(), sensor, start_status));
+            "While starting PcieReceiverOp: receiver->{} on {} sensor {} returned status {}",
+            frame_buffer_ ? "start" : "start_endpoint_allocated", receiver_->description(),
+            sensor, start_status));
     }
-    const hololink_module_status_t attach_status
-        = channel_->attach_receiver(receiver_, chunk_pages_.get());
-    if (attach_status != HOLOLINK_MODULE_OK) {
-        // The receiver is started (mapping made, vector enabled); fail_start() closes it.
-        fail_start(fmt::format(
-            "While starting PcieReceiverOp: channel->attach_receiver returned status {}",
-            attach_status));
+    // From here the endpoint may be armed against this ring, whether or not the attach comes
+    // back: a failure partway through leaves it to the channel's rollback, which can fail
+    // too. So an attach that fails -- by status or by exception -- is torn down through
+    // stop_receiver(), which sees attach_attempted_, disarms, unregisters the callback and
+    // releases the ring only if that disarm is confirmed. It is done here, before the
+    // failure leaves this function, rather than left to the caller: BaseReceiverOp::start()
+    // does call stop_receiver() after a start_receiver() that throws, and that second call
+    // then finds nothing left to do, but whether the ring of an armed endpoint is freed must
+    // not depend on it.
+    attach_attempted_ = true;
+    try {
+        const hololink_module_status_t attach_status
+            = channel_->attach_receiver(receiver_, p.chunk_pages);
+        if (attach_status != HOLOLINK_MODULE_OK) {
+            throw std::runtime_error(fmt::format(
+                "While starting PcieReceiverOp: channel->attach_receiver returned status {}",
+                attach_status));
+        }
+    } catch (...) {
+        try {
+            stop_receiver();
+        } catch (const std::exception& e) {
+            HSB_LOG_ERROR("PcieReceiverOp: tearing down after a failed attach failed: {}", e.what());
+        }
+        throw;
     }
     configured_ = true;
     HSB_LOG_INFO("PcieReceiverOp: channel attached and armed on {} sensor {} iova={:#x}",
         receiver_->description(), sensor, receiver_->iova());
 
     monitor_thread_ = std::make_shared<std::thread>(
-        [self = receiver_, frame_context = frame_context_.get()]() {
+        [self = receiver_, frame_context = p.frame_context]() {
             HOLOLINK_MODULE_CUDA_CHECK(cuCtxSetCurrent(frame_context));
             self->blocking_monitor();
         });
-    // pthread_setname_np rejects names longer than 15 bytes (ERANGE), so truncate rather
-    // than fail on a long operator name.
-    const std::string thread_name = name().substr(0, 15);
-    if (pthread_setname_np(monitor_thread_->native_handle(), thread_name.c_str()) != 0) {
-        HSB_LOG_WARN("PcieReceiverOp: could not name the monitor thread '{}'", thread_name);
-    }
-
-    if (device_start_.get()) {
-        try {
-            device_start_.get()();
-        } catch (...) {
-            // By now the channel is armed and the monitor thread is running. Unwind both
-            // through stop(): nothing guarantees stop() is called after a failed start(),
-            // and a joinable std::thread terminates the process in its destructor.
-            try {
-                stop();
-            } catch (const std::exception& e) {
-                HSB_LOG_WARN("PcieReceiverOp: teardown after a failed device_start also failed: {}",
-                    e.what());
-            }
-            throw;
-        }
-    }
-
-    // Don't wait for the next signal if a frame is already queued.
-    if (frame_ready_condition_ && receiver_->frames_ready()) {
-        frame_ready_condition_->event_state(holoscan::AsynchronousEventState::EVENT_DONE);
-    }
 }
 
 void PcieReceiverOp::stop()
+{
+    // Stand the monitor down before the base stops the sensor and the channel: stopping the
+    // sensor (device_stop) cuts the stream mid-frame, and the endpoint raises the completion
+    // for that truncated transfer without ever writing its end-of-frame metadata block; the
+    // disarm in detach_receiver() can do the same to a frame in flight. A monitor still
+    // running would wait its settle time on that completion and log a spurious "no new
+    // complete metadata block" miss. stop() touches no register and leaves the mapping in
+    // place; close() in stop_receiver() still waits for the monitor to leave
+    // blocking_monitor() before releasing memory.
+    if (receiver_) {
+        receiver_->stop();
+    }
+    BaseReceiverOp<PcieReceiverOp, PcieReceiverParams>::stop();
+}
+
+void PcieReceiverOp::stop_receiver()
 {
     // Cleanup runs from this destructor so it executes even if other calls throw below.
     // By then the channel has been detached (the endpoint disarmed, this vector's MSI-X
     // entry re-masked); close() waits for the monitor to leave blocking_monitor() and only
     // then releases the mapping, so a completion that landed during the disarm is still
     // decoded on live memory; the join afterwards is then immediate. The mapping is released
-    // before the buffer.
+    // before the buffer. When the channel did not confirm the disarm (detach_receiver()
+    // returned an error or threw), nothing is released: the endpoint may still be armed, so
+    // the receiver keeps its ring and this operator the memory behind it, whether or not
+    // anything is seen writing into it at this moment.
     class Cleanup {
     public:
         explicit Cleanup(PcieReceiverOp& self)
@@ -351,11 +311,23 @@ void PcieReceiverOp::stop()
         ~Cleanup()
         {
             self_.configured_ = false;
+            self_.attach_attempted_ = false;
             if (self_.receiver_) {
                 // Unregister the callback that captures this operator before the service
                 // is let go of: it persists across the service's start() calls.
                 self_.receiver_->set_frame_ready({});
-                self_.receiver_->close();
+                if (disarm_confirmed) {
+                    self_.receiver_->close();
+                } else {
+                    self_.receiver_->close_keeping_ring();
+                }
+                if (self_.frame_buffer_ && (self_.receiver_->held() || !disarm_confirmed)) {
+                    // The receiver kept its mapping (the endpoint was still writing into the
+                    // ring, the ring could not be watched, or the disarm was not confirmed);
+                    // the memory behind it is this operator's and has to outlive it too (see
+                    // PcieReceiverInterfaceV1::held).
+                    keep_held_frame_buffer(self_.frame_buffer_);
+                }
             }
             if (self_.monitor_thread_ && self_.monitor_thread_->joinable()) {
                 self_.monitor_thread_->join();
@@ -367,123 +339,43 @@ void PcieReceiverOp::stop()
             self_.frame_buffer_.reset();
         }
 
+        /// False from the moment detach_receiver() is called until it returns success.
+        bool disarm_confirmed { true };
+
     private:
         PcieReceiverOp& self_;
     };
     Cleanup cleanup(*this);
 
-    // Stop signaling and retire the condition before tearing the receiver down, so a frame
-    // arriving mid-teardown can't re-arm it.
-    running_ = false;
-    if (frame_ready_condition_) {
-        frame_ready_condition_->event_state(holoscan::AsynchronousEventState::EVENT_NEVER);
-    }
-
-    // Stand the monitor down before the sensor and the channel go: stopping the sensor
-    // (device_stop) cuts the stream mid-frame, and the endpoint raises the completion for
-    // that truncated transfer without ever writing its end-of-frame metadata block; the
-    // disarm in detach_receiver() can do the same to a frame in flight. A monitor still
-    // running would wait its settle time on that completion and log a spurious "no new
-    // complete metadata block" miss. stop() touches no register and leaves the mapping in
-    // place; close() in Cleanup still waits for the monitor to leave blocking_monitor()
-    // before releasing memory.
-    if (receiver_) {
-        receiver_->stop();
-    }
-
-    // A device_stop failure must not skip the disarm below: Cleanup releases the mapping,
-    // and the endpoint has to be quiet before that happens. Hold the exception, detach,
-    // then rethrow it.
-    std::exception_ptr device_stop_error;
-    if (device_stop_.get()) {
-        try {
-            device_stop_.get()();
-        } catch (const std::exception& e) {
-            HSB_LOG_ERROR("PcieReceiverOp: device_stop failed ({}); disarming the channel "
-                          "before rethrowing",
-                e.what());
-            device_stop_error = std::current_exception();
-        } catch (...) {
-            device_stop_error = std::current_exception();
-        }
-    }
-
-    // Disarm before the receiver's memory goes away (same order as RoceReceiverOp).
-    if (configured_ && channel_) {
+    // Disarm before the receiver's memory goes away (same order as RoceReceiverOp). The base
+    // has just stopped the device; let its last packets leave the endpoint first (see
+    // DEVICE_STOP_TO_DISARM_SETTLE: a temporary workaround). An attach that was attempted
+    // and failed is disarmed too: detach_receiver() disarms whether or not anything is
+    // attached, and only its success says the endpoint is not armed against this ring.
+    if ((configured_ || attach_attempted_) && channel_) {
+        std::this_thread::sleep_for(DEVICE_STOP_TO_DISARM_SETTLE);
+        cleanup.disarm_confirmed = false;
         const hololink_module_status_t status = channel_->detach_receiver();
+        cleanup.disarm_confirmed = status == HOLOLINK_MODULE_OK;
         if (status != HOLOLINK_MODULE_OK) {
             throw std::runtime_error(fmt::format(
                 "While stopping PcieReceiverOp: channel->detach_receiver returned status {}",
                 status));
         }
     }
-    if (device_stop_error) {
-        std::rethrow_exception(device_stop_error);
-    }
 }
 
-void PcieReceiverOp::log_stall_diagnostics()
+bool PcieReceiverOp::frames_ready()
 {
-    if (!channel_) {
-        return;
-    }
-    hololink::module::hsb_pcie::PcieChannelDiagnostics d;
-    try {
-        if (channel_->diagnostics(d) != HOLOLINK_MODULE_OK) {
-            HSB_LOG_WARN("PcieReceiverOp: channel diagnostics unavailable");
-            return;
-        }
-    } catch (const std::exception& e) {
-        HSB_LOG_WARN("PcieReceiverOp: channel diagnostics unavailable ({})", e.what());
-        return;
-    }
-    HSB_LOG_WARN("PcieReceiverOp stall diagnostics, sensor {}: pack_tvalid={:#x} pack_psn={:#x} "
-                 "pack_ctrl={:#x} dp_pkt_stat={:#x} vip_mask={:#x} dp_pkt_len={:#x} "
-                 "buf_start={:#x}:{:#x} buf_len={:#x} buf_inc={:#x} ptr_range={:#x} "
-                 "requester_id={:#x} metadata_ctrl={:#x} "
-                 "msix_addr={:#x}:{:#x} msix_data={:#x} msix_vector_control={:#x} "
-                 "msix_pba={:#x}:{:#x} scratch={:#x}",
-        channel_->sensor(), d.pack_tvalid, d.pack_psn, d.pack_ctrl, d.dp_pkt_stat, d.vip_mask,
-        d.dp_pkt_len, d.fixed_msb, d.buf_start, d.buf_len, d.buf_inc, d.ptr_range,
-        d.requester_id, d.metadata_ctrl, d.msix_addr_hi, d.msix_addr_lo,
-        d.msix_data, d.msix_vector_control, d.msix_pba_hi, d.msix_pba_lo, d.scratch);
-    HSB_LOG_WARN("  reading it: pack_tvalid not advancing between two stalls = the CSI receive "
-                 "block sees no sensor data (D-PHY lanes/rate, lane order, RX mux); advancing "
-                 "with no completion = DMA or MSI-X path (msix_vector_control 1 = masked, a "
-                 "set msix_pba bit = pending but undelivered; check dmesg for SMMU/IOMMU faults)");
+    return receiver_ && receiver_->frames_ready();
 }
 
-void PcieReceiverOp::compute(holoscan::InputContext& /*op_input*/,
-    holoscan::OutputContext& op_output,
-    holoscan::ExecutionContext& context)
+std::tuple<CUdeviceptr, std::shared_ptr<hololink::Metadata>>
+PcieReceiverOp::get_next_frame(double timeout_ms, CUstream /*cuda_stream*/)
 {
-    // Holoscan worker threads don't carry frame_context_; bind it here every compute so any
-    // context-sensitive driver call downstream of the tensor sees the frame's context.
-    HOLOLINK_MODULE_CUDA_CHECK(cuCtxSetCurrent(frame_context_.get()));
-
     PcieReceiverFrameInfoV1 frame_info;
-    if (!receiver_->get_next_frame(GET_NEXT_FRAME_TIMEOUT_MS, frame_info)) {
-        // Timeout: produce no output; the scheduler will revisit us.
-        if (ingress_stall_.on_timeout(GET_NEXT_FRAME_TIMEOUT_MS)) {
-            HSB_LOG_WARN("Ingress stalled: no PCIe frame for {} consecutive {}ms polls "
-                         "after {} received frames",
-                ingress_stall_.consecutive_timeouts(), GET_NEXT_FRAME_TIMEOUT_MS,
-                ingress_stall_.frames_received());
-            log_stall_diagnostics();
-        }
-        return;
-    }
-    if (const uint64_t stalled_polls = ingress_stall_.on_frame()) {
-        HSB_LOG_WARN("Ingress resumed after {} empty polls", stalled_polls);
-    }
-
-    if (frame_ready_condition_) {
-        // Re-arm: wait for the next monitor signal unless another frame is already queued.
-        // Set WAIT before the frames_ready() test to avoid a lost wakeup.
-        frame_ready_condition_->event_state(holoscan::AsynchronousEventState::EVENT_WAITING);
-        if (receiver_->frames_ready()) {
-            frame_ready_condition_->event_state(holoscan::AsynchronousEventState::EVENT_DONE);
-        }
+    if (!receiver_ || !receiver_->get_next_frame(static_cast<unsigned>(timeout_ms), frame_info)) {
+        return {};
     }
 
     // The slot's metadata block is the 48-byte HSB end-of-frame block followed by zero
@@ -504,64 +396,29 @@ void PcieReceiverOp::compute(holoscan::InputContext& /*op_input*/,
         v1_metadata.bytes_written = frame_info.bytes_written;
     }
 
-    // Wrap the just-received frame slot in a GXF tensor.
-    nvidia::gxf::Expected<nvidia::gxf::Entity> out_entity
-        = nvidia::gxf::Entity::New(context.context());
-    if (!out_entity) {
-        throw std::runtime_error(
-            "While building output entity: nvidia::gxf::Entity::New failed");
-    }
-    nvidia::gxf::Expected<nvidia::gxf::Handle<nvidia::gxf::Tensor>> tensor
-        = out_entity.value().add<nvidia::gxf::Tensor>(out_tensor_name_.get().c_str());
-    if (!tensor) {
-        throw std::runtime_error(
-            "While building output entity: failed to add GXF tensor");
-    }
-    if (emitted_frame_bytes_ > static_cast<size_t>(INT_MAX)) {
-        throw std::runtime_error(
-            "While building output entity: frame size exceeds INT_MAX");
-    }
-    const nvidia::gxf::Shape shape { static_cast<int>(emitted_frame_bytes_) };
-    constexpr nvidia::gxf::PrimitiveType element_type
-        = nvidia::gxf::PrimitiveType::kUnsigned8;
-    const uint64_t element_size
-        = nvidia::gxf::PrimitiveTypeSize(element_type);
-    // Keep the frame buffer alive for as long as this wrapped tensor is referenced anywhere
-    // downstream, so stop() freeing frame_buffer_ cannot pull memory out from under an
-    // in-flight frame.
-    std::shared_ptr<void> buffer_owner = frame_buffer_;
-    if (!tensor.value()->wrapMemory(shape, element_type, element_size,
-            nvidia::gxf::ComputeTrivialStrides(shape, element_size),
-            nvidia::gxf::MemoryStorageType::kDevice,
-            reinterpret_cast<void*>(frame_info.frame_memory),
-            [buffer_owner](void*) {
-                // Holds the owning reference until the tensor's memory is released.
-                return nvidia::gxf::Success;
-            })) {
-        throw std::runtime_error(
-            "While building output entity: Tensor::wrapMemory failed");
-    }
-
-    // Stamp the operator's metadata map so downstream operators can read the fields by name.
-    auto meta_map = metadata();
-    meta_map->set(flags_key_, static_cast<int64_t>(v1_metadata.flags));
-    meta_map->set(psn_key_, static_cast<int64_t>(v1_metadata.psn));
-    meta_map->set(crc_key_, static_cast<int64_t>(v1_metadata.crc));
+    // The fields BaseReceiverOp copies into the CaptureMetadataT it emits with the frame; the
+    // block's flags and the slot address have no schema field and are left out.
+    auto metadata = std::make_shared<hololink::Metadata>();
+    (*metadata)["psn"] = int64_t(v1_metadata.psn);
+    (*metadata)["crc"] = int64_t(v1_metadata.crc);
     // The monotonic, wraparound-extended counter rather than the 16-bit wire value.
-    meta_map->set(frame_number_key_, static_cast<int64_t>(frame_info.frame_number));
-    meta_map->set(timestamp_s_key_, static_cast<int64_t>(v1_metadata.timestamp_s));
-    meta_map->set(timestamp_ns_key_, static_cast<int64_t>(v1_metadata.timestamp_ns));
-    meta_map->set(bytes_written_key_, static_cast<int64_t>(v1_metadata.bytes_written));
-    meta_map->set(metadata_s_key_, static_cast<int64_t>(v1_metadata.metadata_s));
-    meta_map->set(metadata_ns_key_, static_cast<int64_t>(v1_metadata.metadata_ns));
-    meta_map->set(received_s_key_, static_cast<int64_t>(frame_info.received_s));
-    meta_map->set(received_ns_key_, static_cast<int64_t>(frame_info.received_ns));
-    meta_map->set(frame_memory_key_, static_cast<int64_t>(frame_info.frame_memory));
-    meta_map->set(page_number_key_, static_cast<int64_t>(frame_info.page_number));
-    meta_map->set(dropped_key_, static_cast<int64_t>(frame_info.dropped));
-    meta_map->set(frames_key_, static_cast<int64_t>(frame_info.frames));
+    (*metadata)["frame_number"] = int64_t(frame_info.frame_number);
+    (*metadata)["timestamp_s"] = int64_t(v1_metadata.timestamp_s);
+    (*metadata)["timestamp_ns"] = int64_t(v1_metadata.timestamp_ns);
+    (*metadata)["bytes_written"] = int64_t(v1_metadata.bytes_written);
+    (*metadata)["metadata_s"] = int64_t(v1_metadata.metadata_s);
+    (*metadata)["metadata_ns"] = int64_t(v1_metadata.metadata_ns);
+    (*metadata)["received_s"] = int64_t(frame_info.received_s);
+    (*metadata)["received_ns"] = int64_t(frame_info.received_ns);
+    (*metadata)["page_number"] = int64_t(frame_info.page_number);
+    // The receiver's own completion count and the frames it lost to the consumer, as the RoCE
+    // receiver reports received_frame_number and dropped.
+    (*metadata)["received_frame_number"] = int64_t(frame_info.frames);
+    (*metadata)["dropped"] = int64_t(frame_info.dropped);
 
-    op_output.emit(out_entity.value(), "output");
+    return { static_cast<CUdeviceptr>(frame_info.frame_memory), metadata };
 }
+
+template class BaseReceiverOp<PcieReceiverOp, PcieReceiverParams>;
 
 } // namespace hololink::module::operators

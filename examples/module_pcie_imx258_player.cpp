@@ -16,12 +16,13 @@
  */
 
 /*
- * IMX258 camera over the PCIe endpoint on the MODULE path, receive only.
+ * IMX258 camera over the PCIe endpoint on the MODULE path, receive only, on Holoscan SDK 5.0's
+ * Graph / Operator<Params> shape (see examples/module_linux_vb1940_player.cpp).
  *
  * Mirrors examples/module_imx274_player.cpp in shape, on the module V1 path:
  *
  *     hololink::module::Adapter (singleton; bootp listener fed by the kernel driver) + wait_for_channel(bdf)
- *     hololink::module::HololinkInterfaceV1        (served by the hsb_pcie module, in-process)
+ *     hololink::module::HololinkInterfaceV1        (served by the cpnxversa_100 module, in-process)
  *     hololink::module::sensors::imx258::Imx258Cam  (pure I2C through I2cInterfaceV1)
  *     hololink::module::operators::PcieReceiverOp  (module-native ring; no DataChannel)
  *
@@ -44,7 +45,7 @@
  * every host; the bdf attribute of each entry under /sys/class/hololink_pcie lists the bound
  * ones.
  *
- * Requires a bound endpoint provisioned with the hsb_pcie module UUID, the extended kernel
+ * Requires a bound endpoint provisioned with the cpnxversa_100 module UUID, the extended kernel
  * driver, the module .so on the module search path (--module-dir / HOLOLINK_MODULE_DIR) and a
  * camera. No daemon. Not a ctest.
  */
@@ -60,15 +61,23 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 
 #include <cuda.h>
 
 #include <fmt/format.h>
 
-#include <holoscan/holoscan.hpp>
-#include <holoscan/operators/bayer_demosaic/bayer_demosaic.hpp>
-#include <holoscan/operators/holoviz/holoviz.hpp>
+#include <holoscan/core/compile.hpp>
+#include <holoscan/core/connection_options.hpp>
+#include <holoscan/core/graph.hpp>
+#include <holoscan/core/managed_shutdown_signals.hpp>
+#include <holoscan/core/run.hpp>
+#include <holoscan/core/run_session.hpp>
+#include <holoscan/logger/logger.hpp>
+#include <holoscan/time/realtime_clock.hpp>
+#include <holoscan/vision/bayer_demosaic_op.hpp>
+#include <holoscan/visualization/holoviz_op.hpp>
 
 #include "hololink/module/adapter.hpp"
 #include "hololink/module/csi_converter.hpp"
@@ -78,12 +87,15 @@
 #include "hololink/module/logging.hpp"
 #include "hololink/module/operators/csi_to_bayer_op.hpp"
 #include "hololink/module/operators/image_processor_op.hpp"
-#include "hololink/module/operators/pcie_receiver_op.hpp"
-
 #include "hololink/module/operators/log_level.hpp"
+#include "hololink/module/operators/pcie_receiver_op.hpp"
 
 #include "hololink/module/sensors/imx258/imx258_cam.hpp"
 #include "hololink/module/sensors/imx258/imx258_mode.hpp"
+
+#include "player_support.hpp"
+
+namespace hx = hololink::examples;
 
 namespace {
 
@@ -116,8 +128,10 @@ struct Options {
 
 /* Ask the sensor itself whether it is streaming: REG_MODE_SELECT as latched and the SMIA
  * frame counter sampled twice. This separates "the camera is not emitting frames" from "the
- * FPGA is not receiving them" (PACK_SIF_TVLD_STAT), which a stalled receiver alone cannot. */
-static void log_streaming_status(hololink::module::sensors::imx258::Imx258Cam& camera, const char* when)
+ * FPGA is not receiving them", which a stalled receiver alone cannot -- and which the
+ * packetizer's own counters cannot be asked about on every board: they live in the sensor's
+ * clock domain and a read with the camera stopped can hang the PCIe link (PcieChannelDiagnostics). */
+void log_streaming_status(hololink::module::sensors::imx258::Imx258Cam& camera, const char* when)
 {
     try {
         const auto s = camera.streaming_status();
@@ -137,119 +151,6 @@ static void log_streaming_status(hololink::module::sensors::imx258::Imx258Cam& c
     }
 }
 
-class HoloscanApplication : public holoscan::Application {
-public:
-    HoloscanApplication(const Options& options, CUcontext cuda_context, int cuda_device_ordinal,
-        hololink::module::EnumerationMetadata metadata, std::shared_ptr<Imx258Cam> camera)
-        : options_(options)
-        , cuda_context_(cuda_context)
-        , cuda_device_ordinal_(cuda_device_ordinal)
-        , metadata_(std::move(metadata))
-        , camera_(std::move(camera))
-    {
-    }
-    HoloscanApplication() = delete;
-
-    void compose() override
-    {
-        std::shared_ptr<holoscan::Condition> condition;
-        if (options_.frame_limit) {
-            condition = make_condition<holoscan::CountCondition>("count", options_.frame_limit);
-        } else {
-            condition = make_condition<holoscan::BooleanCondition>("ok", true);
-        }
-
-        // The receiver drives the sensor's lifecycle, as on RoCE: PcieReceiverOp::start()
-        // programs and arms the ring and only then calls device_start, so no frame is
-        // produced before there is somewhere to put it. Both are no-ops with
-        // --skip-camera-initialization.
-        auto device_start = std::function<void()>([this] {
-            if (camera_) {
-                camera_->start();
-                log_streaming_status(*camera_, "after device_start");
-            }
-        });
-        auto device_stop = std::function<void()>([this] {
-            if (camera_) {
-                camera_->stop();
-            }
-        });
-
-        auto visualizer = make_operator<holoscan::ops::HolovizOp>("holoviz",
-            holoscan::Arg("fullscreen", options_.fullscreen),
-            holoscan::Arg("headless", options_.headless),
-            holoscan::Arg("framebuffer_srgb", true));
-
-        // Geometry from the camera when there is one, else the mode table's constants so
-        // --skip-camera-initialization arms the very same ring a camera run would.
-        const uint32_t width = camera_ ? camera_->width() : IMAGE_WIDTH;
-        const uint32_t height = camera_ ? camera_->height() : IMAGE_HEIGHT;
-        const auto bayer_format
-            = camera_ ? camera_->bayer_format() : hololink::module::csi::BayerFormat::RGGB;
-        const auto pixel_format
-            = camera_ ? camera_->pixel_format() : hololink::module::csi::PixelFormat::RAW_10;
-
-        auto csi_to_bayer_pool = make_resource<holoscan::BlockMemoryPool>("csi_to_bayer_pool",
-            /*storage_type=*/1,
-            /*block_size=*/width * sizeof(uint16_t) * height,
-            /*num_blocks=*/4);
-        auto csi_to_bayer_operator = make_operator<hololink::module::operators::CsiToBayerOp>(
-            "csi_to_bayer",
-            holoscan::Arg("allocator", csi_to_bayer_pool),
-            holoscan::Arg("cuda_device_ordinal", cuda_device_ordinal_));
-        if (camera_) {
-            camera_->configure_converter(csi_to_bayer_operator);
-        } else {
-            Imx258Cam::configure_converter(*csi_to_bayer_operator, width, height);
-        }
-
-        // 640 + 2400 * 1080 = 2592640: the CSI converter owns the frame layout and the
-        // receiver only needs its size, exactly as with RoceReceiverOp.
-        const size_t frame_size = csi_to_bayer_operator->get_csi_length();
-        auto receiver_operator = make_operator<hololink::module::operators::PcieReceiverOp>(
-            "receiver",
-            condition,
-            holoscan::Arg("enumeration_metadata", metadata_),
-            holoscan::Arg("frame_context", cuda_context_),
-            holoscan::Arg("frame_size", frame_size),
-            holoscan::Arg("device_start", device_start),
-            holoscan::Arg("device_stop", device_stop),
-            holoscan::Arg("sensor", static_cast<int32_t>(options_.sensor)),
-            holoscan::Arg("pages", options_.num_buffers),
-            holoscan::Arg("chunk_pages", options_.chunk_pages));
-
-        auto image_processor_operator
-            = make_operator<hololink::module::operators::ImageProcessorOp>("image_processor",
-                holoscan::Arg("optical_black", options_.optical_black),
-                holoscan::Arg("bayer_format", static_cast<int>(bayer_format)),
-                holoscan::Arg("pixel_format", static_cast<int>(pixel_format)));
-
-        constexpr uint32_t rgba_components_per_pixel = 4;
-        auto bayer_pool = make_resource<holoscan::BlockMemoryPool>("bayer_pool",
-            /*storage_type=*/1,
-            /*block_size=*/width * rgba_components_per_pixel * sizeof(uint16_t) * height,
-            /*num_blocks=*/4);
-        auto demosaic = make_operator<holoscan::ops::BayerDemosaicOp>("demosaic",
-            holoscan::Arg("pool", bayer_pool),
-            holoscan::Arg("generate_alpha", true),
-            holoscan::Arg("alpha_value", 65535),
-            holoscan::Arg("bayer_grid_pos", static_cast<int>(bayer_format)),
-            holoscan::Arg("interpolation_mode", 0));
-
-        add_flow(receiver_operator, csi_to_bayer_operator, { { "output", "input" } });
-        add_flow(csi_to_bayer_operator, image_processor_operator, { { "output", "input" } });
-        add_flow(image_processor_operator, demosaic, { { "output", "receiver" } });
-        add_flow(demosaic, visualizer, { { "transmitter", "receivers" } });
-    }
-
-private:
-    const Options options_;
-    const CUcontext cuda_context_;
-    const int cuda_device_ordinal_;
-    hololink::module::EnumerationMetadata metadata_;
-    const std::shared_ptr<Imx258Cam> camera_;
-};
-
 void print_usage(const char* program)
 {
     std::cout << "Usage: " << program << " [options] (--hololink DDDD:BB:DD.F | DDDD:BB:DD.F)\n"
@@ -260,7 +161,7 @@ void print_usage(const char* program)
               << "                              lists the bound endpoints\n"
               << "  --module-dir <path>         Directory containing hololink_<UUID>.so\n"
               << "  --camera-mode <int>         IMX258 mode: 0=1080p60 at 1194.75 Mb/s/lane (default 0)\n"
-              << "  --sensor <int>              Sensor index, also the MSI-X vector (default 0)\n"
+              << "  --sensor <int>              Sensor interface index on the endpoint (default 0)\n"
               << "  --num-buffers <int>         Ring pages the endpoint cycles through (default 4)\n"
               << "  --chunk-pages <int>         Data TLP size in 128-byte pages (default 1)\n"
               << "  --optical-black <int>       ImageProcessorOp optical black level (default 50)\n"
@@ -278,26 +179,6 @@ void print_usage(const char* program)
               << "                              nothing. Off by default; the design is left as found.\n"
               << "  --discovery-timeout <s>     Seconds to wait for the bootp announcement (default 30)\n"
               << "  --log-level <level>         Holoscan log level\n";
-}
-
-holoscan::LogLevel to_log_level(const std::string& name)
-{
-    if (name == "trace" || name == "TRACE") {
-        return holoscan::LogLevel::TRACE;
-    } else if (name == "debug" || name == "DEBUG") {
-        return holoscan::LogLevel::DEBUG;
-    } else if (name == "info" || name == "INFO") {
-        return holoscan::LogLevel::INFO;
-    } else if (name == "warn" || name == "WARN") {
-        return holoscan::LogLevel::WARN;
-    } else if (name == "error" || name == "ERROR") {
-        return holoscan::LogLevel::ERROR;
-    } else if (name == "critical" || name == "CRITICAL") {
-        return holoscan::LogLevel::CRITICAL;
-    } else if (name == "off" || name == "OFF") {
-        return holoscan::LogLevel::OFF;
-    }
-    throw std::runtime_error("Unhandled log level \"" + name + "\"");
 }
 
 bool parse_options(int argc, char** argv, Options& options)
@@ -366,8 +247,12 @@ bool parse_options(int argc, char** argv, Options& options)
             } else if (name == "discovery-timeout") {
                 options.discovery_timeout = std::chrono::seconds(std::stoll(argument));
             } else if (name == "log-level") {
+                const auto level = hx::parse_log_level(argument);
+                if (!level) {
+                    throw std::runtime_error("Unhandled log level \"" + argument + "\"");
+                }
                 options.log_level_given = true;
-                options.log_level = to_log_level(argument);
+                options.log_level = *level;
             } else {
                 throw std::runtime_error("Unhandled option \"" + name + "\"");
             }
@@ -415,83 +300,207 @@ int main(int argc, char** argv)
         std::cerr << "module_pcie_imx258_player: " << e.what() << std::endl;
         return EXIT_FAILURE;
     }
-    if (options.log_level_given) {
-        // Without --log-level, the module's logger keeps the level HOLOLINK_LOG_LEVEL chose.
-        hololink::module::operators::set_log_level(options.log_level);
-    } else {
-        holoscan::set_log_level(options.log_level);
-    }
-    std::cout << "Initializing." << std::endl;
 
-    HOLOLINK_MODULE_CUDA_CHECK(cuInit(0));
-    const int cu_device_ordinal = 0;
-    CUdevice cu_device;
-    HOLOLINK_MODULE_CUDA_CHECK(cuDeviceGet(&cu_device, cu_device_ordinal));
-    CUcontext cu_context;
-    HOLOLINK_MODULE_CUDA_CHECK(cuDevicePrimaryCtxRetain(&cu_context, cu_device));
-
-    std::shared_ptr<hololink::module::HololinkInterfaceV1> hololink;
-    try {
-        auto& adapter = hololink::module::Adapter::get_adapter();
-        if (!options.module_dir.empty()) {
-            adapter.set_module_directory(std::filesystem::path(options.module_dir));
+    // With managed signals, Ctrl+C stops the session cooperatively, so the camera and the
+    // endpoint are stopped on the way out. CUDA and the Adapter start threads, so the signals
+    // come first.
+    return hx::run_with_managed_signals([&](holoscan::ManagedShutdownSignals& signals) {
+        if (options.log_level_given) {
+            // Without --log-level, the module's logger keeps the level HOLOLINK_LOG_LEVEL chose.
+            hololink::module::operators::set_log_level(options.log_level);
+        } else {
+            holoscan::set_log_level(options.log_level);
         }
+        std::cout << "Initializing." << std::endl;
 
-        // Discovery is bootp, exactly as for an Ethernet board: the kernel driver announces
-        // the endpoint once a second and the hsb_pcie module keys the record on the BDF.
-        hololink::module::EnumerationMetadata metadata
-            = adapter.wait_for_channel(options.device, options.discovery_timeout);
-        // Stamp the per-sensor fields (sensor, vp_address, pcie_vector) before the first
-        // get_service, which caches the per-board impl configured from this metadata.
-        adapter.use_sensor(metadata, options.sensor);
-        std::cout << "Enumerated " << options.device
-                  << " node=" << metadata.get<std::string>("pcie_device_node", "?")
-                  << " uuid=" << metadata.get<std::string>("fpga_uuid", "?")
-                  << " module=" << metadata.get<std::string>("module_name", "?") << std::endl;
+        HOLOLINK_MODULE_CUDA_CHECK(cuInit(0));
+        const int cu_device_ordinal = 0;
+        CUdevice cu_device;
+        HOLOLINK_MODULE_CUDA_CHECK(cuDeviceGet(&cu_device, cu_device_ordinal));
+        CUcontext cu_context;
+        HOLOLINK_MODULE_CUDA_CHECK(cuDevicePrimaryCtxRetain(&cu_context, cu_device));
+        cuCtxSetCurrent(cu_context);
 
-        // Connect to the endpoint. No reset() unless asked: reset() pulses SYS_RST, and on the
-        // current bitfiles the sensor receive path does not come back from that until the FPGA
-        // is reconfigured -- observed on an AGX Orin, where one resetting run left every later
-        // run (this player and the reference one) capturing nothing while the sensor kept
-        // emitting frames. The reference PCIe tooling never writes SYS_RST; neither does this
-        // player by default. Apart from releasing SW_SEN_RST (start() does that: on the CPNX
-        // Versa it is the camera's hardware reset, and the sensor NAKs until it is released),
-        // the design is left exactly as found.
-        hololink = hololink::module::HololinkInterfaceV1::get_service(metadata);
-        if (hololink->start() != HOLOLINK_MODULE_OK) {
-            throw std::runtime_error("HololinkInterfaceV1::start failed");
-        }
-        if (options.reset) {
-            HSB_LOG_WARN("--reset: pulsing SYS_RST; expect the sensor receive path to stay dead "
-                         "until the FPGA is reconfigured");
-            if (hololink->reset() != HOLOLINK_MODULE_OK) {
-                throw std::runtime_error("HololinkInterfaceV1::reset failed");
+        std::shared_ptr<hololink::module::HololinkInterfaceV1> hololink;
+        try {
+            auto& adapter = hololink::module::Adapter::get_adapter();
+            if (!options.module_dir.empty()) {
+                adapter.set_module_directory(std::filesystem::path(options.module_dir));
             }
-        }
 
-        // Configure the sensor now; it is started from the receiver's device_start once the
-        // ring is armed.
-        std::shared_ptr<Imx258Cam> camera;
-        if (!options.skip_camera_initialization) {
-            camera = std::make_shared<Imx258Cam>(metadata);
-            camera->configure(options.camera_mode, options.verify_registers);
-        }
+            // Discovery is bootp, exactly as for an Ethernet board: the kernel driver announces
+            // the endpoint once a second and the cpnxversa_100 module keys the record on the BDF.
+            hololink::module::EnumerationMetadata metadata
+                = adapter.wait_for_channel(options.device, options.discovery_timeout);
+            // Stamp the per-sensor fields (sensor, vp_address, pcie_vector) before the first
+            // get_service, which caches the per-board impl configured from this metadata.
+            adapter.use_sensor(metadata, options.sensor);
+            std::cout << "Enumerated " << options.device
+                      << " node=" << metadata.get<std::string>("pcie_device_node", "?")
+                      << " uuid=" << metadata.get<std::string>("fpga_uuid", "?")
+                      << " module=" << metadata.get<std::string>("module_name", "?") << std::endl;
 
-        auto application = holoscan::make_application<HoloscanApplication>(
-            options, cu_context, cu_device_ordinal, metadata, camera);
-        std::cout << "Calling run" << std::endl;
-        application->run();
-    } catch (const std::exception& e) {
-        std::cerr << "module_pcie_imx258_player failed: " << e.what() << std::endl;
-        if (hololink) {
+            // Connect to the endpoint. No reset() unless asked: reset() pulses SYS_RST, and on the
+            // current bitfiles the sensor receive path does not come back from that until the FPGA
+            // is reconfigured -- observed on an AGX Orin, where one resetting run left every later
+            // run (this player and the reference one) capturing nothing while the sensor kept
+            // emitting frames. The reference PCIe tooling never writes SYS_RST; neither does this
+            // player by default. Apart from releasing SW_SEN_RST (start() does that: on the CPNX
+            // Versa it is the camera's hardware reset, and the sensor NAKs until it is released),
+            // the design is left exactly as found.
+            hololink = hololink::module::HololinkInterfaceV1::get_service(metadata);
+            if (hololink->start() != HOLOLINK_MODULE_OK) {
+                throw std::runtime_error("HololinkInterfaceV1::start failed");
+            }
+            if (options.reset) {
+                HSB_LOG_WARN("--reset: pulsing SYS_RST; expect the sensor receive path to stay dead "
+                             "until the FPGA is reconfigured");
+                if (hololink->reset() != HOLOLINK_MODULE_OK) {
+                    throw std::runtime_error("HololinkInterfaceV1::reset failed");
+                }
+            }
+
+            // Configure the sensor now; it is started from the receiver's device_start once the
+            // ring is armed.
+            std::shared_ptr<Imx258Cam> camera;
+            if (!options.skip_camera_initialization) {
+                camera = std::make_shared<Imx258Cam>(metadata);
+                camera->configure(options.camera_mode, options.verify_registers);
+            }
+
+            // Geometry from the camera when there is one, else the mode table's constants so
+            // --skip-camera-initialization arms the very same ring a camera run would.
+            const uint32_t width = camera ? camera->width() : IMAGE_WIDTH;
+            const uint32_t height = camera ? camera->height() : IMAGE_HEIGHT;
+            const auto bayer_format
+                = camera ? camera->bayer_format() : hololink::module::csi::BayerFormat::RGGB;
+            const auto pixel_format
+                = camera ? camera->pixel_format() : hololink::module::csi::PixelFormat::RAW_10;
+
+            // Build the graph.
+            holoscan::Graph graph { "module_pcie_imx258_player" };
+            holoscan::CompileOptions compile_options;
+
+            // The CSI converter owns the frame layout and the receiver only needs its size,
+            // exactly as with RoceReceiverOp: 640 + 2400 * 1080 = 2592640 for the default mode.
+            hololink::module::csi::CsiGeometry geometry;
+            auto geometry_adapter
+                = hololink::module::operators::CsiToBayerOp::make_geometry_adapter(geometry);
+            if (camera) {
+                camera->configure_converter(geometry_adapter);
+            } else {
+                Imx258Cam::configure_converter(*geometry_adapter, width, height);
+            }
+            const size_t frame_size = geometry.start_byte
+                + geometry.bytes_per_line * geometry.pixel_height + geometry.trailing_bytes;
+
+            holoscan::visualization::LayerStack layers;
+            layers.add_image_layer("video", hx::rgba16_layer(width, height));
+            auto viz = hx::add_holoviz(graph, "holoviz", std::move(layers),
+                hx::DisplayConfig { .fullscreen = options.fullscreen, .headless = options.headless },
+                compile_options, cu_device_ordinal);
+
+            // The receiver drives the sensor's lifecycle, as on RoCE: PcieReceiverOp's start
+            // programs and arms the ring and only then calls device_start, so no frame is
+            // produced before there is somewhere to put it. Both are no-ops with
+            // --skip-camera-initialization.
+            auto receiver = graph.op<hololink::module::operators::PcieReceiverOp>(
+                "receiver", metadata,
+                [camera] {
+                    if (camera) {
+                        camera->start();
+                        log_streaming_status(*camera, "after device_start");
+                    }
+                },
+                [camera] {
+                    if (camera) {
+                        camera->stop();
+                    }
+                });
+            receiver.set_params(hololink::module::operators::PcieReceiverParams {
+                .frame_context = cu_context,
+                .frame_size = frame_size,
+                .sensor = static_cast<int32_t>(options.sensor),
+                .pages = options.num_buffers,
+                .chunk_pages = options.chunk_pages,
+                // Stops after --frame-limit frames, as HSDK4's CountCondition on the receiver did.
+                .frame_limit = options.frame_limit,
+                .frame_limit_ends_run = true,
+            });
+
+            auto csi = graph.op<hololink::module::operators::CsiToBayerOp>("csi_to_bayer");
+            csi.set_params(hololink::module::operators::CsiToBayerParams {
+                .cuda_device_ordinal = cu_device_ordinal,
+                .geometry = geometry,
+                .bayer_format = bayer_format,
+            });
+
+            auto ip = graph.op<hololink::module::operators::ImageProcessorOp>("image_processor");
+            ip.set_params(hololink::module::operators::ImageProcessorParams {
+                .pixel_format = static_cast<int>(pixel_format),
+                .bayer_format = static_cast<int>(bayer_format),
+                .optical_black = options.optical_black,
+                .cuda_device_ordinal = cu_device_ordinal,
+                .pixel_width = geometry.pixel_width,
+                .pixel_height = geometry.pixel_height,
+            });
+
+            const auto bayer_grid_pos = static_cast<holoscan::vision::BayerGridPosition>(bayer_format);
+            auto demosaic = graph.op<holoscan::vision::BayerDemosaicOp>("bayer_demosaic");
+            demosaic.set_params(holoscan::vision::BayerDemosaicOpParams {
+                .bayer_grid_pos = bayer_grid_pos,
+                .generate_alpha = true,
+                .alpha_value = 65535U,
+            });
+
+            graph.add_flow(receiver->tensor, csi->input_tensor, hx::pipeline_edge());
+            graph.add_flow(receiver->metadata, csi->input_metadata, hx::pipeline_edge());
+            graph.add_flow(csi->output_tensor, ip->input_tensor, hx::pipeline_edge());
+            graph.add_flow(csi->output_metadata, ip->input_metadata, hx::pipeline_edge());
+            graph.add_flow(ip->output_tensor, demosaic->input, hx::pipeline_edge());
+            graph.add_flow(demosaic->output, viz->image_layer_input(0), hx::display_edge());
+
+            graph.set_default_clock(graph.add_clock<holoscan::RealtimeClock>("clock"));
+
+            for (const auto& operator_path : { std::string_view("receiver"), std::string_view("csi_to_bayer"), std::string_view("image_processor") }) {
+                compile_options.deployment.bind_tensor_output_device(
+                    holoscan::TensorOutputDevicePlacement {
+                        .operator_path = operator_path,
+                        .output_port = "tensor",
+                        .device = holoscan::DeviceId { cu_device_ordinal },
+                    });
+            }
+            compile_options.deployment.bind_tensor_output_device(
+                holoscan::TensorOutputDevicePlacement {
+                    .operator_path = "bayer_demosaic",
+                    .output_port = "output",
+                    .device = holoscan::DeviceId { cu_device_ordinal },
+                });
+
+            const auto plan = holoscan::compile(graph, std::move(compile_options));
+            if (!plan.ok()) {
+                hx::print_compile_failure(plan);
+                hololink->stop();
+                HOLOLINK_MODULE_CUDA_CHECK(cuDevicePrimaryCtxRelease(cu_device));
+                return EXIT_FAILURE;
+            }
+
+            std::cout << "Calling run" << std::endl;
+            auto session = holoscan::run_async(plan, signals);
+            session.wait();
+            const bool failed = hx::report_session(session, plan);
+
+            // Stop streaming data and close the endpoint.
             hololink->stop();
+            HOLOLINK_MODULE_CUDA_CHECK(cuDevicePrimaryCtxRelease(cu_device));
+            return failed ? EXIT_FAILURE : EXIT_SUCCESS;
+        } catch (const std::exception& e) {
+            std::cerr << "module_pcie_imx258_player failed: " << e.what() << std::endl;
+            if (hololink) {
+                hololink->stop();
+            }
+            cuDevicePrimaryCtxRelease(cu_device);
+            return EXIT_FAILURE;
         }
-        cuDevicePrimaryCtxRelease(cu_device);
-        return EXIT_FAILURE;
-    }
-
-    // Stop streaming data and close the endpoint.
-    hololink->stop();
-    HOLOLINK_MODULE_CUDA_CHECK(cuDevicePrimaryCtxRelease(cu_device));
-    return EXIT_SUCCESS;
+    });
 }

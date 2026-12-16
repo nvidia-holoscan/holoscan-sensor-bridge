@@ -25,29 +25,30 @@ if [ $# -lt 1 ] ; then
 	exit 1
 fi
 
-INTERFACE=$1
+INTERFACE="$1"
+NAMESPACE="ns_$INTERFACE"
 IPV4=
 if [ $# -lt 2 ] ; then
-	IPV4="`ip netns exec ns_$INTERFACE ip addr sh $INTERFACE | grep -o 'inet .*' | awk '{print $2}'`"
+	IPV4=$(ip netns exec "$NAMESPACE" ip addr sh "$INTERFACE" | grep -o 'inet .*' | awk '{print $2}')
 else
-	IPV4=$2
+	IPV4="$2"
 fi
 
 # ignore stdout if namespace file exist, but keep errors
-ip netns del ns_$INTERFACE
+ip netns del "$NAMESPACE"
 MAX_ATTEMPTS=10
 
-ip addr sh $INTERFACE 1>/dev/null 2>&1
+ip addr sh "$INTERFACE" 1>/dev/null 2>&1
 while [ $? -ne 0 ] && [ $MAX_ATTEMPTS -gt 0 ] ; do
 	sleep 1
-	ip addr sh $INTERFACE 1>/dev/null 2>&1
+	ip addr sh "$INTERFACE" 1>/dev/null 2>&1
 	MAX_ATTEMPTS=$((MAX_ATTEMPTS - 1))
 done
 
-ip addr sh $INTERFACE 1>/dev/null 2>&1
+ip addr sh "$INTERFACE" 1>/dev/null 2>&1
 if [ $? -eq 0 ] ; then
-	ip addr add dev $INTERFACE $IPV4 brd + 1>/dev/null 2>&1
-	ip link set dev $INTERFACE down && ip link set dev $INTERFACE up 1>/dev/null 2>&1
+	ip addr add dev "$INTERFACE" "$IPV4" brd + 1>/dev/null 2>&1
+	ip link set dev "$INTERFACE" down && ip link set dev "$INTERFACE" up 1>/dev/null 2>&1
 else
 	echo "failed to find $INTERFACE"
 	exit 1

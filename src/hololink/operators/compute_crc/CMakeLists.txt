@@ -31,10 +31,9 @@ add_dependencies(compute_crc capture_metadata_schema_generated)
 target_include_directories(compute_crc
   PUBLIC
     $<BUILD_INTERFACE:${CAPTURE_METADATA_SCHEMA_GENERATED_DIR}>
-    ${nvcomp_INCLUDE_DIR}
   INTERFACE
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../../..>
-    $<INSTALL_INTERFACE:src>
+    $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
   )
 
 target_link_libraries(compute_crc
@@ -52,11 +51,13 @@ target_link_libraries(compute_crc
     # alone does not carry sensor_io's own usage requirements to an installed consumer; link it
     # explicitly, same reasoning as holoscan::schema above.
     holoscan::sensor_io
-  PRIVATE
+    # compute_crc.hpp includes holoscan/core, cuda.h, cuda_runtime_api.h and nvcomp/crc32.h.
     holoscan::core
-    holoscan::schema
-    hololink::core
+    CUDA::cuda_driver
+    CUDA::cudart
     nvcomp::nvcomp
+  PRIVATE
+    hololink::core
     nvcomp::nvcomp_cpu
   )
 
@@ -64,4 +65,10 @@ set_target_properties(compute_crc PROPERTIES EXPORT_NAME operators::compute_crc)
 install(TARGETS compute_crc
         EXPORT HololinkTargets
         DESTINATION ${CMAKE_INSTALL_LIBDIR}
+        COMPONENT hololink-operators)
+
+install(FILES
+          ${CMAKE_CURRENT_SOURCE_DIR}/compute_crc.hpp
+          ${CMAKE_CURRENT_SOURCE_DIR}/crc_channel.hpp
+        DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/hololink/operators/compute_crc
         COMPONENT hololink-operators)

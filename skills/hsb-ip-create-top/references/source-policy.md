@@ -1,10 +1,10 @@
-# Source And Version Policy
+# Source And Revision Policy
 
-Use this reference when locating the HSB IP source or handling IP revision changes.
+Use this reference when locating the HSB IP source or handling HSB IP revision differences.
 
 ## Source Authority
 
-Live HSB IP source is authoritative when available. Bundled skill references describe known rev `16'h2604` and backward-compatible rev `16'h2603`; a checked-out `HOLOLINK_top.sv` wins for the user's design.
+Live HSB IP source is authoritative when available. The bundled shape is verified against rev `2609`. Rev `2606` has a narrower `o_spi_oen` port. A checked-out `HOLOLINK_top.sv` always wins for the user design.
 
 Known source roots:
 
@@ -14,7 +14,7 @@ Known source roots:
 | NVIDIA-internal sibling checkout | `hsb_agent/hw/nvcpu_dgx_fpga/vrtl/hololink/` |
 | Public release | `fpga/nv_hsb_ip/` |
 
-These are search hints for the agent. Do not present them as radio-button choices to the user.
+These are candidate paths for the agent to try with `Read`, relative to the workspace root and to any path the user supplied. This skill has no directory-search tool, so do not scan the filesystem. Do not present them as radio-button choices to the user.
 
 The top-level module source is:
 
@@ -22,21 +22,20 @@ The top-level module source is:
 <hsb-ip-root>/top/HOLOLINK_top.sv
 ```
 
-## Version Check
+## Revision Check
 
-Read these localparams from `HOLOLINK_top.sv` when source is present:
+Identify the HSB IP revision from `HOLOLINK_top.sv` when available:
 
-```systemverilog
-localparam HOLOLINK_REV = 16'h2604;
-localparam HOLOLINK_BACKWARD_COMPAT_REV = 16'h2603;
-```
+- Rev `2606`: parse live source when available. Its `o_spi_oen` is one bit per SPI instance.
+- Rev `2609`: the bundled reference is verified for this revision; `o_spi_oen` is four bits per SPI instance.
+- Another revision or a locally modified checkout: do not infer port compatibility from the revision number. Require and parse the live module declaration before generation.
 
-If the revision is `16'h2604` or backward-compatible with `16'h2603`, proceed normally. If it is newer, unknown, or locally modified, parse the live module declaration and warn that bundled references may need an update.
+HSB IP behavioral compatibility does not prove that every top-level port has the same SystemVerilog shape.
 
-If the user's current working directory is not the HSB source checkout, search obvious sibling paths before falling back to bundled references. If the source is still unclear, ask one plain-language question:
+If the current working directory is not the HSB source checkout, try `Read` on `<root>/top/HOLOLINK_top.sv` for each known root above before falling back to bundled references. If none is readable and the source is still unclear, ask one plain-language question:
 
 ```text
-Do you have a current HSB IP `HOLOLINK_top.sv` source checkout you want me to use for port extraction, or should I use the skill's bundled known-rev port reference?
+Do you have a current HSB IP `HOLOLINK_top.sv` source checkout you want me to use for port extraction, or should I use the bundled rev `2609` port reference from this skill?
 ```
 
 Accept either a path or a "use bundled reference" answer.
@@ -53,6 +52,13 @@ For `FPGA_top.sv` generation, derive the HSB-facing signal groups from the live 
 - `ifdef` / `ifndef` gate
 
 Do not rely on example top-level files as IO authority.
+
+Check direction as well as spelling. The clock/reset convention in the verified sources is:
+
+- wrapper drives `i_apb_clk`, `i_hif_clk`, `i_ptp_clk`, `i_sif_rx_clk[]`, and `i_sif_tx_clk[]`;
+- HSB drives `o_apb_rst`, `o_hif_rst`, `o_ptp_rst`, `o_sif_rx_rst[]`, and `o_sif_tx_rst[]`.
+
+There is no `o_apb_clk`; `.i_apb_clk(apb_clk)` is the correct clock connection.
 
 ## Historical Example Top Files
 

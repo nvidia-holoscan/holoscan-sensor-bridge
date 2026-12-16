@@ -42,7 +42,7 @@ void print_usage(const char* program)
         "Identity and raw BAR0 access for Hololink PCIe endpoints. hololink_module selects a\n"
         "board's module by the UUID the board reports in BAR0 HSB_UUID_3..0 (0xB8, 0xB4, 0xB0,\n"
         "0xAC, most significant word first); the endpoint bitfile holds it read-only, so this\n"
-        "tool only reads it. The hsb_pcie module answers to %s.\n"
+        "tool only reads it. The cpnxversa_100 module answers to %s.\n"
         "\n"
         "Device selection (one required unless --list):\n"
         "  --bdf DDDD:BB:DD.F   PCI address, resolved to /dev/hololink_pcieN via\n"
@@ -57,7 +57,7 @@ void print_usage(const char* program)
         "  -h, --help           Print this message and exit.\n"
         "\n"
         "Exits non-zero on any failure.\n",
-        program, program, program, program, pcie::HSB_PCIE_MODULE_UUID);
+        program, program, program, program, pcie::CPNXVERSA_100_MODULE_UUID);
 }
 
 bool parse_u32(const std::string& text, uint32_t& value)
@@ -90,11 +90,19 @@ void print_info(const pcie::PcieDeviceInfo& info)
         (info.flags & HL_PCIE_ID_F_VERSION_VALID) ? " VERSION_VALID" : "",
         (info.flags & HL_PCIE_ID_F_MAGIC_VALID) ? " MAGIC_VALID" : "",
         (info.flags & HL_PCIE_ID_F_UUID_VALID) ? " UUID_VALID" : "");
-    std::printf("msix_vectors       %u\n", info.msix_vectors);
+    // Layout: vector 0 control events, 1..7 reserved, 8 + 2n / 9 + 2n sensor interface n's
+    // RX / TX pair. Fewer allocated than advertised means the host's MSI budget cut the
+    // table short: the sensors above the cut cannot be received here.
+    const unsigned sifs = info.msix_vectors > 8 ? (info.msix_vectors - 8) / 2 : 0;
+    std::printf("msix_vectors       %u allocated, %u advertised (control events on 0, sensor n RX/TX on 8+2n/9+2n: sensors 0..%d)%s\n",
+        info.msix_vectors, info.msix_vectors_advertised, static_cast<int>(sifs) - 1,
+        (info.msix_vectors_advertised != 0 && info.msix_vectors < info.msix_vectors_advertised)
+            ? "  ** UNDER-ALLOCATED: see dmesg **"
+            : "");
     std::printf("dma_address_bits   %u\n", info.dma_address_bits);
     std::printf("bar0_len           0x%llx\n", static_cast<unsigned long long>(info.bar0_len));
     std::printf("uuid               %s%s\n", pcie::uuid_to_text(info.uuid).c_str(),
-        pcie::uuid_to_text(info.uuid) == pcie::HSB_PCIE_MODULE_UUID ? " (hsb_pcie module)" : "");
+        pcie::uuid_to_text(info.uuid) == pcie::CPNXVERSA_100_MODULE_UUID ? " (cpnxversa_100 module)" : "");
     std::printf("responding         %s%s%s\n", info.responding ? "yes" : "NO",
         info.responding ? "" : " -- ", info.responding ? "" : info.identity_error.c_str());
 }

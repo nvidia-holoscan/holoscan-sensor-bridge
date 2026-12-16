@@ -142,15 +142,15 @@ class Imx274Cam:
             raise RuntimeError(
                 f"Unsupported IMX274 version:{version}, expected {VERSION}."
             )
-        # IMX274 needs a 25 MHz reference clock on the HSB-Lite
+        # IMX274 needs a 24 MHz reference clock on the HSB-Lite
         # carrier. The per-data-plane oscillator the supplement
         # publishes either programs that rate (returns True) or
         # rejects the request (returns False) — bail out before
         # touching the sensor if the oscillator can't deliver.
-        if not self._oscillator.enable(25_000_000):
+        if not self._oscillator.enable(24_000_000):
             raise RuntimeError(
                 "While configuring Imx274Cam: oscillator does not support the "
-                "IMX274's 25 MHz reference clock"
+                "IMX274's 24 MHz reference clock"
             )
         self.configure_camera(imx274_mode_set)
 

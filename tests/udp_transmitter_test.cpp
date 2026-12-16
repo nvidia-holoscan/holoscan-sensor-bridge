@@ -60,7 +60,7 @@
 #include <hololink/operators/udp_transmitter/udp_transmitter_op.hpp>
 
 static constexpr std::size_t kTensorBytes = 256;
-static constexpr std::array<int64_t, 1> kShape { static_cast<int64_t>(kTensorBytes) };
+static constexpr std::array<int64_t, 1> kShape { { static_cast<int64_t>(kTensorBytes) } };
 static constexpr DLDataType kByteDtype { kDLUInt, 8, 1 };
 static constexpr holoscan::TensorRepresentation kDeviceFrame {
     .memory_kind = holoscan::MemoryKind::kCudaDevice,

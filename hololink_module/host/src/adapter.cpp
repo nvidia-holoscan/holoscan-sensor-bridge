@@ -24,6 +24,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -519,6 +520,25 @@ static void trim_hardware_address(EnumerationMetadata& metadata)
     }
 }
 
+// An announcement whose module cannot be loaded or run is reported once per fpga_uuid at
+// error level, then at debug: a board re-announces every second, and the same failure every
+// second would bury the log without saying anything new.
+void Adapter::report_enrichment_failure(const std::string& uuid, const std::string& what)
+{
+    static std::mutex mutex;
+    static std::set<std::string> reported;
+    bool first;
+    {
+        std::lock_guard<std::mutex> guard(mutex);
+        first = reported.insert(uuid).second;
+    }
+    if (first) {
+        HSB_LOG_ERROR("Ignoring enumeration announcements for fpga_uuid='{}': {}", uuid, what);
+    } else {
+        HSB_LOG_DEBUG("Ignoring enumeration announcement for fpga_uuid='{}': {}", uuid, what);
+    }
+}
+
 void Adapter::enumerate(EnumerationMetadata metadata,
     const uint8_t* raw_packet, size_t raw_packet_len)
 {
@@ -563,7 +583,20 @@ void Adapter::enumerate(EnumerationMetadata metadata,
     // to do; we just skip the module-side update_metadata
     // enrichment since there's no module to run it.
     if (!snapshot.empty()) {
-        ResolvedModule resolved = load_module_for(uuid, compat_id);
+        // Loading the module and running its enrichment can fail: the .so for this UUID is
+        // present but will not dlopen (built against libraries this host lacks, a stale file
+        // from another build), or update_metadata reports an error. This runs on the
+        // Adapter's reactor thread for every announcement any board on the network makes,
+        // so an exception here would take the whole process down because of a board the
+        // application never asked about. Report it as an error and drop this announcement
+        // instead; a caller waiting on that board sees its timeout, and the others carry on.
+        ResolvedModule resolved;
+        try {
+            resolved = load_module_for(uuid, compat_id);
+        } catch (const std::exception& e) {
+            report_enrichment_failure(uuid, e.what());
+            return;
+        }
         if (resolved.module) {
             // Record which .so the module actually loaded so
             // post-enrichment subscribers and get_module callers can
@@ -572,9 +605,16 @@ void Adapter::enumerate(EnumerationMetadata metadata,
             // can read it if it needs to; modules that overwrite this
             // key are doing something unusual.
             metadata["module_filename"] = resolved.path.string();
-            auto enumeration = EnumerationInterfaceV1::get_service(resolved.module);
-            const hololink_module_status_t status = enumeration->update_metadata(
-                metadata, raw_packet, raw_packet_len);
+            hololink_module_status_t status = HOLOLINK_MODULE_OK;
+            try {
+                auto enumeration = EnumerationInterfaceV1::get_service(resolved.module);
+                status = enumeration->update_metadata(metadata, raw_packet, raw_packet_len);
+            } catch (const std::exception& e) {
+                report_enrichment_failure(uuid,
+                    std::string("module '") + resolved.path.string()
+                        + "' failed while enriching the enumeration metadata: " + e.what());
+                return;
+            }
             if (status == HOLOLINK_MODULE_ENUMERATION_SKIPPED) {
                 // The module recognized the device but declined to drive
                 // it (e.g. an unsupported FPGA version). Don't surface the
@@ -598,10 +638,10 @@ void Adapter::enumerate(EnumerationMetadata metadata,
                 return;
             }
             if (status != HOLOLINK_MODULE_OK) {
-                throw std::runtime_error(std::string(
-                                             "While enriching enumeration metadata for fpga_uuid='")
-                    + uuid + "': update_metadata returned status "
-                    + std::to_string(status));
+                report_enrichment_failure(uuid,
+                    std::string("module '") + resolved.path.string()
+                        + "': update_metadata returned status " + std::to_string(status));
+                return;
             }
         }
         for (const auto& reg : snapshot) {

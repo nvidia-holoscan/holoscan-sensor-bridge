@@ -217,7 +217,7 @@ public:
             size /= 2;
         }
 
-        const std::array<int64_t, 1> shape { static_cast<int64_t>(size) };
+        const std::array<int64_t, 1> shape { { static_cast<int64_t>(size) } };
         auto loan = tensor.allocate_tensor(holoscan::TensorLoanRequest { .shape = shape, .dtype = kUInt8 });
         if (!loan) {
             if (loan.error().code == holoscan::ErrorCode::kResourceExhausted) {

@@ -423,7 +423,7 @@ holoscan::expected<void, holoscan::Error> FusaCoeCaptureOp::compute(
     }
 
     static constexpr DLDataType kUInt8 { static_cast<uint8_t>(kDLUInt), 8, 1 };
-    const std::array<int64_t, 1> shape { static_cast<int64_t>(frame_data_size) };
+    const std::array<int64_t, 1> shape { { static_cast<int64_t>(frame_data_size) } };
 
     // Borrow a pre-allocated pool slot.
     auto loan = tensor.allocate_tensor(

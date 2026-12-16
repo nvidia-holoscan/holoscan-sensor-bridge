@@ -24,9 +24,7 @@
 
 #include <holoscan/python/constructor_handle_capsule.hpp>
 
-#ifdef HOLOLINK_HAS_IMGUI
 #include <hololink/common/gui_renderer.hpp>
-#endif
 #include <hololink/common/tools.hpp>
 #include <hololink/core/csi_controller.hpp>
 #include <hololink/core/csi_formats.hpp>
@@ -1243,7 +1241,6 @@ NB_MODULE(_hololink, module)
         .def("stop", &hololink::AD9986Config::stop, nb::call_guard<nb::gil_scoped_release>(),
             "Stop the SPI daemon thread apply() started.");
 
-#ifdef HOLOLINK_HAS_IMGUI
     // The process-wide window the signal operators draw their GUIs into (their gui=True
     // parameter). Bound so apps can poll it: window_closed() becomes true when the user closes
     // the window.
@@ -1258,14 +1255,6 @@ NB_MODULE(_hololink, module)
             "Stack the windows with these names first, in this order, and the others below "
             "them in the order the operators added them (in their start(), whose order the "
             "runtime picks).");
-#else
-    struct ImGuiRendererNotBuilt { };
-    nb::class_<ImGuiRendererNotBuilt>(module, "ImGuiRenderer")
-        .def_static("shared", []() -> nb::object {
-            throw holoscan::RuntimeError { holoscan::Error { holoscan::ErrorCode::kNotSupported,
-                "HOLOLINK_IMGUI_NOT_BUILT detail=built without holoscan::visualization::holoviz" } };
-        });
-#endif
 
     // hololink.CrcChannel: the CrcChannel a ComputeCrcOp and its CheckCrcOp share
     // (crc_channel=...), with an optional check_crc(computed_crc, received_crc, frame_number)

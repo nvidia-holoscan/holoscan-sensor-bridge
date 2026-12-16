@@ -9,7 +9,7 @@ Six example configurations distilled from real designs. **These are illustrative
 
 ### UUID placeholder
 
-Each sample refers back to this synthetic UUID placeholder instead of repeating it. Replace it with the board UUID through the profile, or omit `uuid:` and let the generator create one.
+Each sample refers back to this synthetic UUID placeholder instead of repeating it. Replace it with the board UUID through the profile, or, once the user approves a random UUID, omit `uuid:` and let the generator create one.
 
 ```systemverilog
   // Board identity placeholder.
@@ -20,9 +20,9 @@ Each sample refers back to this synthetic UUID placeholder instead of repeating 
 
 Use these notes to interpret the shortened `init_reg[]` callouts inside samples:
 
-- **Standard two-register MAC pause init**: `N_INIT_REG = 2`, with writes to `32'h0200_0024` and `32'h0201_0024`, both using data `32'h0000_12B7`.
-- **Single-register IP-rev init**: `N_INIT_REG = 1`, with write `{32'h0120_0000, 32'h0000_0001}`.
-- **Single-register MAC pause init**: `N_INIT_REG = 1`, with write `{32'h0200_0024, 32'h0000_12B7}`.
+- **Two-register Sensor TX UDP port init**: `N_INIT_REG = 2`, with writes to `32'h0200_0024` and `32'h0201_0024`, both using data `32'h0000_12B7`.
+- **Single-register Sensor TX output-enable init**: `N_INIT_REG = 1`, with write `{32'h0120_0000, 32'h0000_0001}` (sets `tx_data_output_ena` in Sensor TX interface 0 control register 0).
+- **Single-register Sensor TX UDP port init**: `N_INIT_REG = 1`, with write `{32'h0200_0024, 32'h0000_12B7}`.
 
 For real projects, replace these with the register sequence required by the surrounding Ethernet MAC, PCS, or board-control IP. See `init-reg-cookbook.md` for address-space conventions.
 
@@ -114,7 +114,7 @@ package HOLOLINK_pkg;
   // User registers
   `define REG_INST 8
 
-  // System initialization: standard two-register MAC pause init.
+  // System initialization: two-register Sensor TX UDP port init.
   // See Common Boilerplate for the exact `N_INIT_REG` and `init_reg[]` block.
 
 endpackage: HOLOLINK_pkg
@@ -123,8 +123,8 @@ endpackage: HOLOLINK_pkg
 
 **Things you'll likely change.**
 
-1. `UUID` — supply your board's UUID via `uuid:` in the profile, or omit it and let the generator create one.
-2. `PTP_CLK_FREQ` — fine-tune for your PTP clock source (must be in 95–105 MHz).
+1. `UUID` — supply your board's UUID via `uuid:` in the profile, or, once the user approves a random UUID, omit it and let the generator create one.
+2. `PTP_CLK_FREQ` — fine-tune for your PTP clock source (the HSB doc specifies 95–105 MHz; out-of-band values warn with `HD-W207`).
 3. `init_reg[]` — extend with vendor-specific MAC/PCS register writes for your Ethernet MAC IP.
 4. `GPIO_RESET_VALUE` — set the boot state of board-specific control GPIOs.
 5. `SIF_TX_BUF_SIZE` — increase if your TX path needs more buffering than 2048 TX-width elements.
@@ -133,7 +133,7 @@ endpackage: HOLOLINK_pkg
 
 # 2. Mid-bandwidth baseline
 
-**When to use.** Two moderate-speed sensors feeding two host interfaces. Datapath is 64 bits at 156.25 MHz — the standard configuration for boards using 10 GbE PHYs. This is the most common archetype in the corpus and a good starting point for any new design that doesn't have unusual bandwidth constraints.
+**When to use.** Two moderate-speed sensors feeding two host interfaces. Datapath is 64 bits at 156.25 MHz — the standard configuration for boards using 10 GbE PHYs. Treat it as an example to compare against, not a default; derive each value from your board's requirements.
 
 **Distinctive macros.**
 
@@ -205,7 +205,7 @@ package HOLOLINK_pkg;
   // User registers
   `define REG_INST 8
 
-  // System initialization: standard two-register MAC pause init.
+  // System initialization: two-register Sensor TX UDP port init.
   // See Common Boilerplate for the exact `N_INIT_REG` and `init_reg[]` block.
 
 endpackage: HOLOLINK_pkg
@@ -214,7 +214,7 @@ endpackage: HOLOLINK_pkg
 
 **Things you'll likely change.**
 
-1. `UUID` — supply your board's UUID via `uuid:` in the profile, or omit it and let the generator create one.
+1. `UUID` — supply your board's UUID via `uuid:` in the profile, or, once the user approves a random UUID, omit it and let the generator create one.
 2. `init_reg[]` — extend with vendor-specific MAC/PCS register initialization when required by your surrounding IP. See `init-reg-cookbook.md`.
 3. `SIF_RX_VP_COUNT[]` and peers — the values shown are common but should match your packetizer requirements.
 4. `SIF_TX_WIDTH` — narrow per-port if your TX sensor only needs less than the full 64-bit datapath.
@@ -289,7 +289,8 @@ package HOLOLINK_pkg;
   // User registers
   `define REG_INST 8
 
-  // System initialization: standard two-register MAC pause init.
+  // System initialization: single-register Sensor TX UDP port init (optional
+  // here because Sensor TX is undefined; N_INIT_REG may be left undefined).
   // See Common Boilerplate for the exact `N_INIT_REG` and `init_reg[]` block.
 
 endpackage: HOLOLINK_pkg
@@ -298,7 +299,7 @@ endpackage: HOLOLINK_pkg
 
 **Things you'll likely change.**
 
-1. `UUID` — supply your board's UUID via `uuid:` in the profile, or omit it and let the generator create one.
+1. `UUID` — supply your board's UUID via `uuid:` in the profile, or, once the user approves a random UUID, omit it and let the generator create one.
 2. Decide between `ENUM_EEPROM` (read MAC/SN from EEPROM) and soft enumeration (drive `i_mac_addr`/`i_board_sn`/`i_enum_vld` ports). The sample shows soft.
 3. `HOST_MTU = 1500` is conservative; bump to 4096 if your network supports jumbo frames.
 4. `SPI_INST` / `I2C_INST` / `GPIO_INST` — adjust to actual peripheral count, or undefine entirely if a peripheral isn't used.
@@ -371,7 +372,7 @@ package HOLOLINK_pkg;
   // User registers
   `define REG_INST 8
 
-  // System initialization: standard two-register MAC pause init.
+  // System initialization: single-register Sensor TX UDP port init.
   // See Common Boilerplate for the exact `N_INIT_REG` and `init_reg[]` block.
 
 endpackage: HOLOLINK_pkg
@@ -380,7 +381,7 @@ endpackage: HOLOLINK_pkg
 
 **Things you'll likely change.**
 
-1. `UUID` — supply your board's UUID via `uuid:` in the profile, or omit it and let the generator create one.
+1. `UUID` — supply your board's UUID via `uuid:` in the profile, or, once the user approves a random UUID, omit it and let the generator create one.
 2. `GPIO_INST` — size to your actual GPIO count; the value shown supports a wide pinout.
 3. `PERI_RAM_DEPTH = 32` is the smallest reasonable depth; raise to 64 or 128 if your I²C transactions are longer.
 4. `init_reg[]` — extend for vendor-specific MAC initialization (the IP version of the MAC may need a few hundred bytes of register writes).
@@ -459,7 +460,7 @@ package HOLOLINK_pkg;
   // User registers
   `define REG_INST 8
 
-  // System initialization: single-register IP-rev init.
+  // System initialization: single-register Sensor TX output-enable init.
   // See Common Boilerplate for the exact `N_INIT_REG` and `init_reg[]` block.
 
 endpackage: HOLOLINK_pkg
@@ -468,7 +469,7 @@ endpackage: HOLOLINK_pkg
 
 **Things you'll likely change.**
 
-1. `UUID` — supply your board's UUID via `uuid:` in the profile, or omit it and let the generator create one.
+1. `UUID` — supply your board's UUID via `uuid:` in the profile, or, once the user approves a random UUID, omit it and let the generator create one.
 2. **Decide whether to keep `SIF_RX_DATA_GEN` for production.** Defining it adds per-port runtime-controlled test injection (host-driven via APB) — useful for in-system diagnostics. Removing the `\`define` removes the data_gen modules entirely, saving logic and embedded RAM. Keep it on if you want diagnostic injection capability; remove if you're tight on resources.
 3. `init_reg[]` — minimal as shown; some boards need additional MAC/PCS configuration entries.
 4. `SIF_TX_BUF_SIZE` — increase if your TX path needs deeper FIFO storage in TX-width elements.
@@ -549,7 +550,7 @@ package HOLOLINK_pkg;
   // User registers — at least 1 required by the IP
   `define REG_INST 1
 
-  // System initialization: single-register MAC pause init.
+  // System initialization: single-register Sensor TX UDP port init.
   // See Common Boilerplate for the exact `N_INIT_REG` and `init_reg[]` block.
 
 endpackage: HOLOLINK_pkg
@@ -558,7 +559,7 @@ endpackage: HOLOLINK_pkg
 
 **Things you'll likely change.**
 
-1. `UUID` — supply your board's UUID via `uuid:` in the profile, or omit it and let the generator create one.
+1. `UUID` — supply your board's UUID via `uuid:` in the profile, or, once the user approves a random UUID, omit it and let the generator create one.
 2. `init_reg[]` — extend with your 1 GbE MAC IP's register configuration (entries needed depend on your specific MAC IP — check its datasheet).
 3. Decide between `ENUM_EEPROM` (production) and soft enumeration (eval/sim).
 4. `HOST_MTU = 1500` is the standard for 1 GbE; bump to a non-standard value only if your network supports jumbo and you've sized buffers accordingly.
@@ -572,12 +573,12 @@ These edits apply to any archetype.
 
 | Adjustment | What to change |
 |---|---|
-| Board UUID | Replace `128'h0000…` with your unique 128-bit identifier. The skill never auto-generates this for you. |
+| Board UUID | Replace `128'h0000…` with your board's 128-bit identifier. If the profile omits `uuid`, `generate_def.py` writes a random one; supply your own when the board already has an assigned UUID. |
 | Add a SPI interface | Increment `SPI_INST` and connect the additional SPI port group in your top wrapper. Range 1..8. |
 | Add an I²C interface | Increment `I2C_INST`. Range 1..8. |
 | Change MTU | Set `HOST_MTU = 4096` for jumbo frames or `1500` for standard Ethernet. The IP buffer scales automatically (`HOST_BUF_DEPTH = HOST_MTU * 2 / (HOST_WIDTH/8)`). |
 | Wider Sensor RX | Increase `DATAPATH_WIDTH` to a power-of-2 byte-aligned value; widen `SIF_RX_WIDTH[i]` to match. Values above 1024 trigger a resource-impact warning. |
-| Add user registers | Set `REG_INST` higher (max 8); each instance gives the user 4 KB of APB-addressable register space. |
+| Add user registers | Set `REG_INST` higher (max 8); each instance gives the user a 256 MB APB window (`paddr[27:0]`) selected by address nibble `paddr[31:28] = instance + 1`. |
 | Disable a peripheral | Comment out the corresponding `\`define` (`SPI_INST`, `I2C_INST`, `UART_INST`). The RTL will silently fall back to dummy logic; the validator warns if any per-port arrays remain. |
 | External PTP timestamps | Define `EXT_PTP` and drive `i_ptp_sec[47:0]` / `i_ptp_nanosec[31:0]` in your top wrapper instead of consuming the IP's internal PTP outputs. |
 

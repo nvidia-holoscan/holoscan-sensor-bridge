@@ -131,7 +131,7 @@ static void print_usage(const char* program)
         "device, in real time. Hololink PCIe endpoints are announced\n"
         "over bootp too, by the hololink_pcie kernel driver, once per\n"
         "second on the loopback interface with htype 0x50; once the\n"
-        "hsb_pcie module has completed the record they appear in the\n"
+        "cpnxversa_100 module has completed the record they appear in the\n"
         "same stream with peer_ip = mac_id = BDF DDDD:BB:DD.F,\n"
         "client_ip_address = the packed BDF, transport = \"pcie\",\n"
         "interface = lo, plus ptp_timestamp_s/ns, bootp_psn, bootp_status.\n"

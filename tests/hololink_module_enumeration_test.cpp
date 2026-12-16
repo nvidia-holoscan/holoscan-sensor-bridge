@@ -11,16 +11,21 @@
 
 #include <gtest/gtest.h>
 
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
+
+#include <stdlib.h>
 
 #include "hololink/module/adapter.hpp"
 #include "hololink/module/enumeration_metadata.hpp"
@@ -132,6 +137,61 @@ TEST(HololinkAdapterEnumeration, EnumerateStoresUnknownUuidUnenriched)
     // No module ran update_metadata so the test stub's enrichment
     // fields (e.g. "module_name") are absent.
     EXPECT_FALSE(observed.contains("module_name"));
+}
+
+// A module .so that is present for the announced UUID but cannot be loaded (here: a file
+// that is not a shared object at all, as a .so built against libraries this host lacks would
+// be) must not take the Adapter down: enumerate() runs on the reactor thread for every bootp
+// announcement any board makes. The failure is logged and the announcement dropped, so the
+// post-enrichment subscriber never sees it and the next announcement still gets through.
+TEST(HololinkAdapterEnumeration, ModuleThatDoesNotLoadIsReportedAndSkipped)
+{
+    using hololink::module::Adapter;
+    using hololink::module::EnumerationCallbackHandle;
+    using hololink::module::EnumerationMetadata;
+
+    static constexpr const char* BROKEN_UUID = "0bad0bad-0bad-4bad-8bad-0bad0bad0bad";
+    static constexpr const char* BROKEN_PEER_IP = "192.0.2.77";
+    // A directory private to this process: concurrent runs of this test (two build trees, a
+    // repeated ctest) must not share the .so, or one run's cleanup races the other's dlopen.
+    // temp_directory_path() honors TMPDIR, so a sandboxed run lands in its scratch dir.
+    std::string dir_template = (std::filesystem::temp_directory_path()
+        / "hololink_module_enumeration_test_broken.XXXXXX")
+                                   .string();
+    std::vector<char> buf(dir_template.begin(), dir_template.end());
+    buf.push_back('\0');
+    const char* made = ::mkdtemp(buf.data());
+    ASSERT_NE(made, nullptr) << "mkdtemp failed for " << dir_template;
+    const std::filesystem::path dir(made);
+    {
+        std::ofstream so(dir / (std::string("hololink_") + BROKEN_UUID + ".so"), std::ios::binary);
+        so << "not an ELF shared object";
+    }
+    Adapter::get_adapter().set_module_directory(dir);
+
+    EnumerationMetadata metadata;
+    metadata["fpga_uuid"] = std::string(BROKEN_UUID);
+    metadata["peer_ip"] = std::string(BROKEN_PEER_IP);
+    metadata["serial_number"] = std::string("broken-module-test");
+
+    // Subscribe to this fixture's peer only: a real board announcing on the network while the
+    // test runs must not be counted as the broken module's announcement getting through.
+    auto enriched_calls = std::make_shared<std::atomic<int>>(0);
+    EnumerationCallbackHandle handle = Adapter::get_adapter().register_ip(BROKEN_PEER_IP,
+        [enriched_calls](const EnumerationMetadata&) { ++*enriched_calls; });
+
+    EXPECT_NO_THROW(Adapter::get_adapter().enumerate(metadata));
+    // The second announcement of the same device is reported again (at debug level) and
+    // dropped the same way; nothing is cached as loaded.
+    EXPECT_NO_THROW(Adapter::get_adapter().enumerate(metadata));
+    Adapter::get_adapter().unregister(handle);
+    EXPECT_EQ(enriched_calls->load(), 0);
+
+    // The board the application does ask about still fails loudly, through the direct path.
+    EXPECT_THROW(Adapter::get_adapter().get_module(metadata), std::runtime_error);
+
+    Adapter::get_adapter().set_module_directory(test_module_dir());
+    std::filesystem::remove_all(dir);
 }
 
 TEST(HololinkAdapterEnumeration, WaitForChannelTimesOutOnUnknownIp)

@@ -112,7 +112,7 @@ holoscan::expected<void, holoscan::Error> IQEncoderOp::compute(holoscan::Executi
             "Invalid IQ signal: element count must be a multiple of 8" });
     }
 
-    const std::array<int64_t, 1> shape { in_tensor.size() };
+    const std::array<int64_t, 1> shape { { in_tensor.size() } };
     auto loan = output.allocate_tensor(holoscan::TensorLoanRequest { .shape = shape, .dtype = kInt16 });
     if (!loan) {
         if (!is_output_pressure(loan.error())) {

@@ -216,8 +216,7 @@ void FusaCoeCaptureOp::start()
         p.device_stop,
         [this]() { return frame_ready(); },
         p.stall_timeout_ms,
-        p.name,
-        /*start_after_graph_ready=*/true);
+        p.name);
     frame_limit_run_end_.started(p.frame_limit, p.frame_limit_ends_run);
 }
 
@@ -335,7 +334,7 @@ holoscan::expected<void, holoscan::Error> FusaCoeCaptureOp::compute(
     }
 
     static constexpr DLDataType kUInt8 { static_cast<uint8_t>(kDLUInt), 8, 1 };
-    const std::array<int64_t, 1> shape { static_cast<int64_t>(frame_data_size) };
+    const std::array<int64_t, 1> shape { { static_cast<int64_t>(frame_data_size) } };
 
     // Borrow a pre-allocated pool slot.
     auto loan = tensor.allocate_tensor(

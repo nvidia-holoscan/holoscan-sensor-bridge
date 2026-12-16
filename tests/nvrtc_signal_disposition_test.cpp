@@ -60,7 +60,7 @@ extern "C" __global__ void noop()
     std::array<KernelSigaction, 2> read_dispositions()
     {
         std::array<KernelSigaction, 2> dispositions {};
-        const std::array<int, 2> signals { SIGINT, SIGTERM };
+        const std::array<int, 2> signals { { SIGINT, SIGTERM } };
         for (size_t i = 0; i < signals.size(); ++i) {
             EXPECT_EQ(syscall(SYS_rt_sigaction, signals[i], nullptr, &dispositions[i],
                           sizeof(dispositions[i].mask)),

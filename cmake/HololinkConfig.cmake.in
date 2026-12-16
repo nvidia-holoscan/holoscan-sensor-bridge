@@ -5,6 +5,19 @@
 
 include(CMakeFindDependencyMacro)
 find_dependency(ZLIB)
+# hololink::core links CUDA::cuda_driver and fmt::fmt-header-only.
+find_dependency(CUDAToolkit)
+# Native-only builds export no Holoscan-dependent targets.
+if(NOT @HOLOLINK_BUILD_ONLY_NATIVE@)
+  find_dependency(holoscan 5.0 COMPONENTS core visualization)
+  if(@HOLOLINK_BUILD_OPERATORS@)
+    find_dependency(nvcomp)
+  endif()
+endif()
+# The Holoscan SDK provides fmt; native-only builds use the system fmt.
+if(NOT TARGET fmt::fmt-header-only)
+  find_dependency(fmt)
+endif()
 
 # Hololink config: provides imported targets under the hololink:: namespace
 

@@ -147,10 +147,10 @@ namespace {
         }
 
         holoscan::Graph graph { "module-operator-catalog-receiver-handles" };
-        const std::array handles {
+        const std::array<holoscan::authoring::ConstructorHandleAssignment, 2> handles { {
             holoscan::authoring::ConstructorHandleAssignment { "metadata", metadata_handle() },
             holoscan::authoring::ConstructorHandleAssignment { "device_stop", callback_handle([] {}) },
-        };
+        } };
         const auto added = holoscan::authoring::add_registered_operator(graph, row->get(), "receiver",
             holoscan::authoring::OperatorConstructionInputs { .values = values, .handles = handles });
         ASSERT_TRUE(added) << added.error().message;
@@ -166,10 +166,10 @@ namespace {
 
     TEST(ModuleOperatorCatalog, LinuxReceiverOpTakesItsMetadataAndCallbacksAsConstructorHandles)
     {
-        const std::array values {
+        const std::array<holoscan::authoring::ParameterAssignment, 2> values { {
             integer_assignment("frame_size", 1024),
             integer_assignment("frame_context", 0),
-        };
+        } };
         check_receiver_handle_row("hololink_module.operators.LinuxReceiverOp", values);
     }
 
@@ -178,10 +178,10 @@ namespace {
     // HOLOLINK_BUILD_ROCE, so the row only exists in that configuration.
     TEST(ModuleOperatorCatalog, RoceReceiverOpTakesItsMetadataAndCallbacksAsConstructorHandles)
     {
-        const std::array values {
+        const std::array<holoscan::authoring::ParameterAssignment, 2> values { {
             integer_assignment("frame_size", 1024),
             integer_assignment("frame_context", 0),
-        };
+        } };
         check_receiver_handle_row("hololink_module.operators.RoceReceiverOp", values);
     }
 #endif // HOLOLINK_BUILD_ROCE
@@ -243,11 +243,11 @@ namespace {
         }
 
         holoscan::Graph graph { "module-operator-catalog-hsb-controller-handles" };
-        const std::array values {
+        const std::array<holoscan::authoring::ParameterAssignment, 2> values { {
             integer_assignment("frame_size", 1024),
             integer_assignment("frame_context", 0),
-        };
-        const std::array handles {
+        } };
+        const std::array<holoscan::authoring::ConstructorHandleAssignment, 3> handles { {
             holoscan::authoring::ConstructorHandleAssignment { "metadata", metadata_handle() },
             holoscan::authoring::ConstructorHandleAssignment { "sensor_factory",
                 make_handle<SensorFactory>(
@@ -255,15 +255,15 @@ namespace {
             holoscan::authoring::ConstructorHandleAssignment { "network_receiver_factory",
                 make_handle(network_receiver_factory_handle_type(),
                     make_linux_network_receiver_factory()) },
-        };
+        } };
         const auto added = holoscan::authoring::add_registered_operator(graph, row->get(),
             "controller",
             holoscan::authoring::OperatorConstructionInputs { .values = values, .handles = handles });
         ASSERT_TRUE(added) << added.error().message;
 
-        const std::array metadata_only {
+        const std::array<holoscan::authoring::ConstructorHandleAssignment, 1> metadata_only { {
             holoscan::authoring::ConstructorHandleAssignment { "metadata", metadata_handle() },
-        };
+        } };
         const auto rejected = holoscan::authoring::add_registered_operator(graph, row->get(),
             "controller_without_factories",
             holoscan::authoring::OperatorConstructionInputs {

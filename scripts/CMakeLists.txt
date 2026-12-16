@@ -22,8 +22,8 @@ install(FILES
         DESTINATION scripts
         COMPONENT hololink-scripts)
 
-# Installs/reloads a hololink_pcie kernel driver built from its own tree (locally or over
-# ssh) and makes it load at boot. Part of the PCIe transport.
+# Installs/reloads the hololink_pcie kernel driver (locally or over ssh) and makes it
+# load at boot; see src/ehsb/kmod/README.md. Part of the PCIe transport.
 if(HOLOLINK_BUILD_PCIE)
   install(PROGRAMS
           deploy_pcie_kmod.sh

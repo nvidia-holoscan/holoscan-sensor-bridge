@@ -90,10 +90,8 @@ SignalGeneratorOp::GUI::GUI(std::shared_ptr<hololink::ImGuiRenderer> renderer, c
     : samples_count_(samples_count)
     , sampling_interval_(sampling_interval)
     , to_(std::min(default_plotted_samples, static_cast<int>(samples_count)))
-    , signal_ {
-        SignalComponent("In-Phase", expression_in_phase),
-        SignalComponent("Quadrature", expression_quadrature)
-    }
+    , signal_ { { SignalComponent("In-Phase", expression_in_phase),
+          SignalComponent("Quadrature", expression_quadrature) } }
     , renderer_(std::move(renderer))
     , renderer_handle_(renderer_->add_draw_function(name, [this] { draw(); }))
 {

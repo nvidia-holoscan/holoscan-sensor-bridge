@@ -41,7 +41,7 @@ SignalGeneratorOp::SignalGeneratorOp(unsigned samples_count,
     : renderer_(std::move(renderer))
     , samples_count_(samples_count)
     , sampling_interval_(std::move(sampling_interval))
-    , signal_expression_strs_ { std::move(in_phase), std::move(quadrature) }
+    , signal_expression_strs_ { { std::move(in_phase), std::move(quadrature) } }
     // If no CUDA toolkit path is provided, fall back to the compile-time default
     , cuda_toolkit_include_path_(cuda_toolkit_include_path.empty()
               ? std::string(CUDA_TOOLKIT_INCLUDE_PATHS)
@@ -166,7 +166,7 @@ holoscan::expected<void, holoscan::Error> SignalGeneratorOp::compute(holoscan::E
         signal_expressions_[i].update_expression(signal_expression_strs_[i]);
 
     // All the signal components are interleaved in one buffer
-    const std::array<int64_t, 1> shape { int64_t(samples_count_) * number_of_signal_components };
+    const std::array<int64_t, 1> shape { { int64_t(samples_count_) * number_of_signal_components } };
     auto loan = output.allocate_tensor(holoscan::TensorLoanRequest { .shape = shape, .dtype = kFloat32 });
     if (!loan) {
         if (!is_output_pressure(loan.error())) {

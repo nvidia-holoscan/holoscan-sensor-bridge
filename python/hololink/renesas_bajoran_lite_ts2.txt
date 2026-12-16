@@ -54,7 +54,7 @@ WRITE, 09, 0B, F6, F6 00 00 0D 4D 01 00 00 00 00 00
 # write 00, 01, 00... to offset 0xFC
 WRITE, 09, 05, FC, FC 00 01 00 00
 # write 69, 00, 0B... to offset 0x00
-WRITE, 09, 11, 00, 00 69 00 0B 6C B4 03 00 00 84 81 08 66 B4 03 00 00
+WRITE, 09, 11, 00, 00 69 00 0B 6C B4 03 00 00 83 81 08 66 B4 03 00 00
 # write 69, 00, 0B... to offset 0x10
 WRITE, 09, 11, 10, 10 69 00 0B 6C B4 03 00 00 69 00 0B 6C B4 03 00 00
 # write 00, 00, 70... to offset 0x20

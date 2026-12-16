@@ -14,16 +14,16 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  *
- * Hardware-free tests for the PCIe receive path's backing in the hsb_pcie module
- * (module/hsb_pcie: ring layout, PcieReceiver, the peer_ip -> node resolver)
+ * Hardware-free tests for the PCIe receive path's backing in the cpnxversa_100 module
+ * (module/cpnxversa_100: ring layout, PcieReceiver, the peer_ip -> node resolver)
  * and, when the Holoscan operators are built, the PcieReceiverOp smoke test. The receiver
  * is driven against a fake PcieDeviceAccessInterface whose wait_frame() is released by the
  * test, so the mapping / MSI-X routing / baseline sequence of start(), the
- * PcieReceiverAttachmentV1 values the hsb_pcie module's data channel programs the endpoint
+ * PcieReceiverAttachmentV1 values the cpnxversa_100 module's data channel programs the endpoint
  * from, the slot accounting and the frame-number extension are asserted with no endpoint, no
  * driver and no CUDA context. The receiver touches no register, so no HololinkInterfaceV1
  * appears here; the channel's register sequence is asserted module-side in
- * tests/hololink_module_hsb_pcie_test.cpp over the loopback endpoint.
+ * tests/hololink_module_cpnxversa_100_test.cpp over the loopback endpoint.
  */
 
 #include <gtest/gtest.h>
@@ -42,15 +42,25 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
+#include "hololink/module/operators/pcie_metadata_scan.hpp"
+#include "hololink/module/operators/pcie_receiver.hpp"
+#include "hololink/module/operators/pcie_rx_layout.hpp"
 #include "pcie_device_access.hpp"
-#include "pcie_receiver.hpp"
-#include "pcie_rx_layout.hpp"
-#include <hololink/module/hsb_pcie/pcie_data_channel.hpp>
+#include <hololink/module/core_pcie/pcie_data_channel.hpp>
 
 #ifdef HOLOLINK_MODULE_PCIE_RECEIVER_OP_TEST
-#include <holoscan/holoscan.hpp>
+#include <chrono>
+#include <iostream>
+
+#include <holoscan/core/compile.hpp>
+#include <holoscan/core/diagnostic.hpp>
+#include <holoscan/core/graph.hpp>
+#include <holoscan/core/run.hpp>
+#include <holoscan/core/run_session.hpp>
+#include <holoscan/time/realtime_clock.hpp>
 
 #include <hololink/module/enumeration_metadata.hpp>
 #include <hololink/module/operators/pcie_receiver_op.hpp>
@@ -60,13 +70,14 @@ namespace {
 
 using namespace hololink::module::pcie;
 using hololink::module::EnumerationMetadata;
-using hololink::module::hsb_pcie::PcieReceiverAttachmentV1;
+using hololink::module::core_pcie::PcieReceiverAttachmentV1;
 
 constexpr uint64_t TEST_IOVA = 0x2800e00000ull;
 constexpr uint32_t TEST_REQUESTER_ID = 0x0600;
 constexpr uint64_t TEST_MSIX_ADDR = 0xFEE00000ull;
 constexpr uint32_t TEST_MSIX_DATA = 0x4021;
-constexpr uint32_t TEST_MSIX_VECTORS = 8;
+/// Enough for sensors 0 and 1 (RX vectors 8 and 10, TX 9 and 11), not for sensor 2 (12).
+constexpr uint32_t TEST_MSIX_VECTORS = 12;
 
 // ---------------------------------------------------------------------------
 // Fakes
@@ -112,6 +123,24 @@ public:
         imports++;
         return PcieStatus::SUCCESS;
     }
+    PcieStatus alloc_host_coherent(size_t size, HostCoherentBuffer& buffer) override
+    {
+        coherent_allocs++;
+        coherent_size = size;
+        if (coherent_status != PcieStatus::SUCCESS) {
+            return coherent_status;
+        }
+        auto memory = std::make_shared<std::vector<uint8_t>>(size, 0);
+        coherent_memory = memory;
+        buffer.host = memory->data();
+        buffer.device = reinterpret_cast<CUdeviceptr>(memory->data());
+        buffer.size = size;
+        buffer.mapping.iova = iova;
+        buffer.mapping.handle = 43;
+        buffer.mapping.size = size;
+        buffer.owner = std::move(memory);
+        return PcieStatus::SUCCESS;
+    }
     PcieStatus release(uint64_t handle) override
     {
         released_handles.push_back(handle);
@@ -150,6 +179,8 @@ public:
         uint32_t& count) override
     {
         waited_vector = vector;
+        wait_calls++;
+        last_wait_timeout_ms = timeout_ms;
         if (wait_frame_status != PcieStatus::SUCCESS) {
             // The MSIX_WAIT ioctl itself failing (the node went away, a driver without it).
             count = last_count;
@@ -170,9 +201,18 @@ public:
     unsigned imports { 0 };
     unsigned identity_calls { 0 };
     std::vector<uint64_t> released_handles;
+    /// alloc_host_coherent(): calls, the size asked for, a forced result, and the memory
+    /// handed out (weak, to observe when the last owner drops it).
+    unsigned coherent_allocs { 0 };
+    size_t coherent_size { 0 };
+    PcieStatus coherent_status { PcieStatus::SUCCESS };
+    std::weak_ptr<std::vector<uint8_t>> coherent_memory;
     uint32_t msix_info_vector { 0xFFFFFFFFu };
     bool msix_info_reset { false };
     uint32_t waited_vector { 0xFFFFFFFFu };
+    /// wait_frame() calls so far and the timeout the last one asked for.
+    std::atomic<unsigned> wait_calls { 0 };
+    std::atomic<uint32_t> last_wait_timeout_ms { 0 };
     /// What wait_frame() returns instead of waiting when not SUCCESS. Set before the thread
     /// that will call it starts.
     PcieStatus wait_frame_status { PcieStatus::SUCCESS };
@@ -202,6 +242,8 @@ RxRingConfig ring_config(uint32_t sensor, uint32_t num_buffers,
 {
     RxRingConfig config;
     config.sensor = sensor;
+    // The sensor's RX vector in the endpoint's layout (pcie_regs.hpp msix_sif_rx_vector).
+    config.vector = 8 + 2 * sensor;
     config.frame_bytes = frame_bytes;
     config.page_bytes = page_bytes ? page_bytes : align_up(frame_bytes, 128) + RX_METADATA_BYTES;
     config.num_buffers = num_buffers;
@@ -324,9 +366,12 @@ TEST(PcieReceiver, StartMapsReadsMsixRoutingAndBaselines)
     auto access = std::make_shared<FakePcieDeviceAccess>();
     const CUdeviceptr buffer = 0x7f0000000000ull;
     PcieReceiver receiver(access, ring_config(1, 3), buffer, 3 * 512);
-    // The requester id is read from the device identity at construction.
+    // The buffer is an address, not memory, so close()'s write watch could not read it and
+    // would hold the ring (PcieReceiverTeardown.HoldsARingTheWatchCannotRead); this test is
+    // about the start / close mechanics, so the teardown steps are off.
+    receiver.set_teardown_timing(0, 0);
+    // The device identity is read once, at construction.
     EXPECT_EQ(access->identity_calls, 1u);
-    EXPECT_EQ(receiver.requester_id(), TEST_REQUESTER_ID);
     EXPECT_EQ(receiver.iova(), 0u) << "no mapping before start()";
     EXPECT_FALSE(receiver.vector_enabled());
     EXPECT_TRUE(access->ctrl_calls.empty());
@@ -337,26 +382,25 @@ TEST(PcieReceiver, StartMapsReadsMsixRoutingAndBaselines)
     EXPECT_EQ(access->imported_buffer, buffer);
     EXPECT_EQ(access->imported_size, 3u * 512u);
     EXPECT_EQ(receiver.frame_buffer(), buffer);
-    // MSI-X routing was read for this sensor's vector with the counter reset, and the
-    // baseline wait_frame() polled the same vector.
-    EXPECT_EQ(access->msix_info_vector, 1u);
+    // MSI-X routing was read for this sensor's RX vector (10 for sensor 1) with the counter
+    // reset, and the baseline wait_frame() polled the same vector.
+    EXPECT_EQ(access->msix_info_vector, 10u);
     EXPECT_TRUE(access->msix_info_reset);
-    EXPECT_EQ(access->waited_vector, 1u);
+    EXPECT_EQ(access->waited_vector, 10u);
     EXPECT_EQ(receiver.msix_vectors(), TEST_MSIX_VECTORS);
     // The receiver, not the channel, turned the vector on -- once, after the baseline.
     EXPECT_TRUE(receiver.vector_enabled());
     ASSERT_EQ(access->ctrl_calls.size(), 1u);
-    EXPECT_EQ(access->ctrl_calls[0], std::make_pair(1u, true));
-    EXPECT_EQ(access->enabled_vectors, (std::set<uint32_t> { 1 }));
+    EXPECT_EQ(access->ctrl_calls[0], std::make_pair(10u, true));
+    EXPECT_EQ(access->enabled_vectors, (std::set<uint32_t> { 10 }));
 
-    // What the hsb_pcie channel programs the endpoint from (PcieReceiverAttachmentV1).
+    // What the cpnxversa_100 channel programs the endpoint from (PcieReceiverAttachmentV1).
     PcieReceiverAttachmentV1& attachment = receiver;
     EXPECT_EQ(attachment.iova(), TEST_IOVA);
     EXPECT_EQ(attachment.window_bytes(), 320u);
     EXPECT_EQ(attachment.buf_inc_pages(), 4u);
     EXPECT_EQ(attachment.num_buffers(), 3u);
-    EXPECT_EQ(attachment.requester_id(), TEST_REQUESTER_ID);
-    EXPECT_EQ(attachment.vector(), 1u);
+    EXPECT_EQ(attachment.vector(), 10u);
     EXPECT_FALSE(attachment.disable_metadata());
 
     receiver.close();
@@ -364,7 +408,7 @@ TEST(PcieReceiver, StartMapsReadsMsixRoutingAndBaselines)
     // Vector off before the mapping went, and exactly once.
     EXPECT_FALSE(receiver.vector_enabled());
     ASSERT_EQ(access->ctrl_calls.size(), 2u);
-    EXPECT_EQ(access->ctrl_calls[1], std::make_pair(1u, false));
+    EXPECT_EQ(access->ctrl_calls[1], std::make_pair(10u, false));
     EXPECT_TRUE(access->enabled_vectors.empty());
     EXPECT_EQ(access->released_handles, (std::vector<uint64_t> { 42 }));
     receiver.close(); // idempotent
@@ -386,7 +430,7 @@ TEST(PcieReceiver, StartFailsCleanlyWhenTheDriverLacksMsixCtrl)
     EXPECT_EQ(access->imports, 1u);
     EXPECT_EQ(access->released_handles, (std::vector<uint64_t> { 42 }));
     ASSERT_EQ(access->ctrl_calls.size(), 1u) << "no disable for an enable that failed";
-    EXPECT_EQ(access->ctrl_calls[0], std::make_pair(1u, true));
+    EXPECT_EQ(access->ctrl_calls[0], std::make_pair(10u, true));
 }
 
 TEST(PcieReceiver, VectorSharedWithAnotherFdIsStillReleasedOnClose)
@@ -399,8 +443,8 @@ TEST(PcieReceiver, VectorSharedWithAnotherFdIsStillReleasedOnClose)
     EXPECT_TRUE(receiver.vector_enabled());
     receiver.close();
     ASSERT_EQ(access->ctrl_calls.size(), 2u);
-    EXPECT_EQ(access->ctrl_calls[0], std::make_pair(0u, true));
-    EXPECT_EQ(access->ctrl_calls[1], std::make_pair(0u, false));
+    EXPECT_EQ(access->ctrl_calls[0], std::make_pair(8u, true));
+    EXPECT_EQ(access->ctrl_calls[1], std::make_pair(8u, false));
 }
 
 TEST(PcieReceiver, DisableMetadataIsRejectedAtStart)
@@ -415,6 +459,621 @@ TEST(PcieReceiver, DisableMetadataIsRejectedAtStart)
     EXPECT_TRUE(access->released_handles.empty()) << "nothing was mapped";
     EXPECT_EQ(receiver.buf_inc_pages(), 0u) << "a single-slot ring has no increment";
     EXPECT_EQ(receiver.num_buffers(), 1u);
+}
+
+TEST(PcieReceiver, EndpointAllocatedRingIsReadInPlaceWithoutCuda)
+{
+    // A GPU that cannot dma-buf export gets its ring from the device access: coherent host
+    // memory the endpoint writes and the receiver reads directly -- no CUDA context on the
+    // monitor thread, no copy. The caller's buffer arguments are placeholders.
+    auto access = std::make_shared<FakePcieDeviceAccess>();
+    PcieReceiver receiver(access, ring_config(1, 3), 0, 0, FrameBufferSource::DeviceAccess);
+    EXPECT_EQ(receiver.frame_buffer(), 0u) << "nothing allocated before start()";
+    EXPECT_FALSE(receiver.frame_buffer_owner());
+    ASSERT_TRUE(receiver.start());
+    EXPECT_EQ(access->imports, 0u) << "nothing of the caller's to export";
+    EXPECT_EQ(access->coherent_allocs, 1u);
+    EXPECT_EQ(access->coherent_size, 3u * SMALL_PAGE_BYTES) << "sized from the ring layout";
+    std::shared_ptr<std::vector<uint8_t>> memory = access->coherent_memory.lock();
+    ASSERT_TRUE(memory);
+    EXPECT_EQ(receiver.frame_buffer(), reinterpret_cast<CUdeviceptr>(memory->data()));
+    EXPECT_EQ(receiver.iova(), TEST_IOVA) << "what the channel programs: the driver's IOVA";
+    EXPECT_EQ(receiver.window_bytes(), SMALL_FRAME_BYTES);
+    EXPECT_EQ(receiver.num_buffers(), 3u);
+    std::shared_ptr<void> owner = receiver.frame_buffer_owner();
+    EXPECT_EQ(owner.get(), static_cast<void*>(memory.get()));
+
+    struct Guard {
+        PcieReceiver& receiver;
+        std::thread& monitor;
+        ~Guard()
+        {
+            receiver.close();
+            if (monitor.joinable()) {
+                monitor.join();
+            }
+        }
+    };
+    std::thread monitor([&receiver] { receiver.blocking_monitor(); });
+    Guard guard { receiver, monitor };
+
+    // "The endpoint wrote frame 7 into slot 1": the block lands in the mapped memory and
+    // the monitor finds it there through the stock read_slot_metadata().
+    uint8_t* block = memory->data() + receiver.slot_offset(1) + receiver.metadata_offset();
+    block[0x22] = 0;
+    block[0x23] = 7;
+    block[0x1F] = 0x40; // valid_bytes
+    access->complete();
+    PcieFrameInfo info;
+    ASSERT_TRUE(receiver.get_next_frame(1000, info));
+    EXPECT_EQ(info.frame_number, 7u);
+    EXPECT_EQ(info.page_number, 1u);
+    EXPECT_EQ(info.frame_memory, receiver.frame_buffer() + receiver.slot_offset(1));
+    EXPECT_EQ(info.bytes_written, 0x40u);
+
+    // close() ends the endpoint's use of the allocation and drops the receiver's hold on
+    // the memory; a consumer still holding frame_buffer_owner() keeps it alive.
+    receiver.close();
+    monitor.join();
+    EXPECT_EQ(access->released_handles, (std::vector<uint64_t> { 43 }));
+    EXPECT_EQ(receiver.frame_buffer(), 0u);
+    EXPECT_FALSE(receiver.frame_buffer_owner());
+    memory.reset();
+    EXPECT_TRUE(access->coherent_memory.lock()) << "the consumer's owner keeps the memory";
+    owner.reset();
+    EXPECT_FALSE(access->coherent_memory.lock()) << "gone with the last owner";
+}
+
+// ---------------------------------------------------------------------------
+// Teardown: the drain for the frame in flight, the write watch and the hold (close()).
+// ---------------------------------------------------------------------------
+
+namespace {
+
+/// Writes a frame-end block the endpoint would have written for `frame_number` into the
+/// metadata block at `block`, with `valid_bytes` (zero padding unless the caller dirties it).
+void write_frame_end(uint8_t* block, uint16_t frame_number, uint64_t valid_bytes, uint32_t flags = 0)
+{
+    std::memset(block, 0, RX_METADATA_BYTES);
+    for (int i = 0; i < 4; i++) {
+        block[0x00 + i] = static_cast<uint8_t>(flags >> (8 * (3 - i)));
+    }
+    for (int i = 0; i < 8; i++) {
+        block[0x18 + i] = static_cast<uint8_t>(valid_bytes >> (8 * (7 - i)));
+    }
+    block[0x22] = static_cast<uint8_t>(frame_number >> 8);
+    block[0x23] = static_cast<uint8_t>(frame_number & 0xFF);
+}
+
+/// A receiver on an endpoint-allocated ring (the fake's host memory, so the receiver's
+/// stock read_ring()/write_ring() work with no CUDA), its monitor thread and the memory.
+struct HostRingFixture {
+    std::shared_ptr<FakePcieDeviceAccess> access { std::make_shared<FakePcieDeviceAccess>() };
+    PcieReceiver receiver;
+    std::shared_ptr<std::vector<uint8_t>> memory;
+    std::thread monitor;
+
+    explicit HostRingFixture(uint32_t slots, std::optional<unsigned> drain_ms = 0,
+        std::optional<unsigned> watch_ms = 0, bool run_monitor = true)
+        : receiver(access, ring_config(1, slots), 0, 0, FrameBufferSource::DeviceAccess)
+    {
+        receiver.set_teardown_timing(drain_ms, watch_ms);
+        if (!receiver.start()) {
+            throw std::runtime_error("start failed");
+        }
+        memory = access->coherent_memory.lock();
+        if (!memory) {
+            throw std::runtime_error("no ring memory");
+        }
+        if (run_monitor) {
+            monitor = std::thread([this] { receiver.blocking_monitor(); });
+        }
+    }
+    ~HostRingFixture()
+    {
+        receiver.close();
+        if (monitor.joinable()) {
+            monitor.join();
+        }
+    }
+    uint8_t* block(uint32_t slot) { return memory->data() + receiver.slot_offset(slot) + receiver.metadata_offset(); }
+    uint8_t* window(uint32_t slot) { return memory->data() + receiver.slot_offset(slot); }
+    bool padding_zero(uint32_t slot)
+    {
+        const uint8_t* b = block(slot);
+        return std::all_of(b + 0x30, b + RX_METADATA_BYTES, [](uint8_t v) { return v == 0; });
+    }
+};
+
+} // namespace
+
+TEST(PcieReceiverTeardown, DrainWaitsForTheFrameInFlightThenReleases)
+{
+    // The disarm lets the frame the endpoint is on finish; its completion is what close()
+    // waits for before the mapping goes, with the bound given here.
+    auto access = std::make_shared<FakePcieDeviceAccess>();
+    PcieReceiver receiver(access, ring_config(0, 2), 0x1000, 1 << 20);
+    receiver.set_teardown_timing(500, 0);
+    ASSERT_TRUE(receiver.start());
+    const unsigned waits_before = access->wait_calls;
+
+    std::thread endpoint([&access] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(60));
+        access->complete(1);
+    });
+    const auto started = std::chrono::steady_clock::now();
+    receiver.close();
+    const auto elapsed = std::chrono::steady_clock::now() - started;
+    endpoint.join();
+
+    EXPECT_EQ(access->wait_calls, waits_before + 1) << "one drain wait on the vector";
+    EXPECT_EQ(access->last_wait_timeout_ms, 500u);
+    EXPECT_GE(elapsed, std::chrono::milliseconds(60)) << "released before the frame completed";
+    EXPECT_LT(elapsed, std::chrono::milliseconds(400)) << "did not return when the frame completed";
+    EXPECT_EQ(access->released_handles, (std::vector<uint64_t> { 42 }));
+    EXPECT_FALSE(receiver.held());
+}
+
+TEST(PcieReceiverTeardown, DrainRunsOutItsBoundWhenNothingCompletes)
+{
+    auto access = std::make_shared<FakePcieDeviceAccess>();
+    PcieReceiver receiver(access, ring_config(0, 2), 0x1000, 1 << 20);
+    receiver.set_teardown_timing(50, 0);
+    ASSERT_TRUE(receiver.start());
+    const auto started = std::chrono::steady_clock::now();
+    receiver.close();
+    EXPECT_GE(std::chrono::steady_clock::now() - started, std::chrono::milliseconds(50));
+    EXPECT_EQ(access->released_handles, (std::vector<uint64_t> { 42 }));
+}
+
+TEST(PcieReceiverTeardown, NothingToDrainWhenTheVectorWasNeverEnabled)
+{
+    // A start() that failed before the vector was enabled was never armed; close() has no
+    // frame to wait for and issues no wait beyond start()'s baseline.
+    auto access = std::make_shared<FakePcieDeviceAccess>();
+    access->msix_ctrl_status = PcieStatus::UNSUPPORTED;
+    PcieReceiver receiver(access, ring_config(0, 2), 0x1000, 1 << 20);
+    receiver.set_teardown_timing(500, 500);
+    EXPECT_FALSE(receiver.start());
+    const unsigned waits = access->wait_calls;
+    const auto started = std::chrono::steady_clock::now();
+    receiver.close();
+    EXPECT_LT(std::chrono::steady_clock::now() - started, std::chrono::milliseconds(100));
+    EXPECT_EQ(access->wait_calls, waits);
+}
+
+TEST(PcieReceiverTeardown, DrainBoundFollowsTheMeasuredFramePeriod)
+{
+    // Two completions 30 ms apart measure the period; the drain bound is two of them, held
+    // to the 40 ms floor here; with nothing measured it is 100 ms.
+    HostRingFixture ring(3, std::nullopt, 0);
+    EXPECT_EQ(ring.receiver.frame_period_ns(), 0u);
+    write_frame_end(ring.block(0), 1, 0x40);
+    ring.access->complete(1);
+    PcieFrameInfo info;
+    ASSERT_TRUE(ring.receiver.get_next_frame(1000, info));
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    write_frame_end(ring.block(1), 2, 0x40);
+    ring.access->complete(1);
+    ASSERT_TRUE(ring.receiver.get_next_frame(1000, info));
+    EXPECT_GE(ring.receiver.frame_period_ns(), 30u * 1000000u);
+    EXPECT_LT(ring.receiver.frame_period_ns(), 500u * 1000000u);
+
+    ring.receiver.close();
+    ring.monitor.join();
+    EXPECT_GE(ring.access->last_wait_timeout_ms, 40u) << "the floor";
+    EXPECT_LE(ring.access->last_wait_timeout_ms, 250u) << "the cap";
+}
+
+TEST(PcieReceiverTeardown, WatchReleasesARingNobodyWrites)
+{
+    HostRingFixture ring(3, 0, 20, /*run_monitor=*/false);
+    ring.receiver.close();
+    EXPECT_EQ(ring.access->released_handles, (std::vector<uint64_t> { 43 }));
+    EXPECT_FALSE(ring.receiver.held());
+    // The canaries went over the slot windows (no frame was delivered, so none is protected).
+    EXPECT_NE(ring.window(0)[0], 0u);
+    EXPECT_NE(ring.window(2)[0], 0u);
+}
+
+TEST(PcieReceiverTeardown, HoldsARingTheWatchCannotRead)
+{
+    // A caller's device buffer with no CUDA context to read it through: the watch cannot
+    // run, which shows nothing about the endpoint, so the ring is held rather than released
+    // unobserved. (A watch the caller turned off is the caller's decision: see the drain
+    // tests above, which release.)
+    const size_t held_before = PcieReceiver::held_rings();
+    auto access = std::make_shared<FakePcieDeviceAccess>();
+    PcieReceiver receiver(access, ring_config(0, 2), 0x1000, 1 << 20);
+    receiver.set_teardown_timing(0, 10);
+    ASSERT_TRUE(receiver.start());
+    receiver.close();
+    EXPECT_TRUE(receiver.held());
+    EXPECT_TRUE(access->released_handles.empty()) << "a ring nobody watched is not released";
+    EXPECT_EQ(PcieReceiver::held_rings(), held_before + 1);
+}
+
+TEST(PcieReceiverTeardown, CloseKeepingRingHoldsAQuietRing)
+{
+    // The channel did not confirm the disarm: the ring is held although nothing writes into
+    // it, and without waiting out the drain or the watch.
+    const size_t held_before = PcieReceiver::held_rings();
+    std::weak_ptr<std::vector<uint8_t>> memory;
+    {
+        HostRingFixture ring(3, 500, 500, /*run_monitor=*/false);
+        memory = ring.memory;
+        const auto started = std::chrono::steady_clock::now();
+        ring.receiver.close_keeping_ring();
+        EXPECT_LT(std::chrono::steady_clock::now() - started, std::chrono::milliseconds(200));
+        EXPECT_TRUE(ring.receiver.held());
+        EXPECT_TRUE(ring.access->released_handles.empty());
+        EXPECT_EQ(ring.access->enabled_vectors.count(10), 0u) << "its vector is disabled all the same";
+        EXPECT_EQ(PcieReceiver::held_rings(), held_before + 1);
+        // Closing again changes nothing.
+        ring.receiver.close();
+        EXPECT_TRUE(ring.access->released_handles.empty());
+        ring.memory.reset();
+    }
+    EXPECT_TRUE(memory.lock()) << "the hold keeps the ring memory alive past the receiver";
+}
+
+TEST(PcieReceiverTeardown, WatchHoldsARingStillBeingWritten)
+{
+    // An endpoint that keeps writing after the disarm and drain: the ring is parked, not
+    // freed -- no release, vector disabled, memory kept past the receiver -- and the
+    // process-wide count says so.
+    //
+    // The endpoint is the watch's round hook: it runs on the closing thread once that
+    // round's canary is in place, so the write happens in every round, after the canary
+    // and before the comparison, and never at the same time as the watch's own access to
+    // the byte.
+    const size_t held_before = PcieReceiver::held_rings();
+    std::weak_ptr<std::vector<uint8_t>> memory;
+    std::shared_ptr<FakePcieDeviceAccess> access;
+    {
+        HostRingFixture ring(3, 0, 10, /*run_monitor=*/false);
+        access = ring.access;
+        memory = ring.memory;
+        unsigned rounds = 0;
+        ring.receiver.set_watch_round_hook([&ring, &rounds](unsigned round) {
+            EXPECT_EQ(round, rounds);
+            // Whatever the canary's first byte is this round, this is not it.
+            ring.window(1)[0] = static_cast<uint8_t>(~ring.window(1)[0]);
+            rounds++;
+        });
+        ring.receiver.close();
+        EXPECT_GE(rounds, 2u) << "a round that found a write is repeated";
+        EXPECT_TRUE(ring.receiver.held());
+        EXPECT_TRUE(ring.access->released_handles.empty()) << "a held ring is never released";
+        EXPECT_EQ(ring.access->enabled_vectors.count(10), 0u) << "but its vector is disabled";
+        EXPECT_EQ(PcieReceiver::held_rings(), held_before + 1);
+        ring.memory.reset();
+    }
+    EXPECT_TRUE(memory.lock()) << "the hold keeps the ring memory alive past the receiver";
+    EXPECT_GT(access.use_count(), 1) << "and the device handle";
+}
+
+TEST(PcieReceiverTeardown, WatchReleasesOnceTheWriterStops)
+{
+    // The frame in flight outlasts the drain and lands during the first watch round: that
+    // round is dirty, the next is quiet, and the ring is released rather than held.
+    const size_t held_before = PcieReceiver::held_rings();
+    HostRingFixture ring(3, 0, 10, /*run_monitor=*/false);
+    unsigned rounds = 0;
+    ring.receiver.set_watch_round_hook([&ring, &rounds](unsigned round) {
+        if (round == 0) {
+            ring.window(2)[0] = static_cast<uint8_t>(~ring.window(2)[0]);
+        }
+        rounds++;
+    });
+    ring.receiver.close();
+    EXPECT_EQ(rounds, 2u) << "one dirty round, one quiet round";
+    EXPECT_FALSE(ring.receiver.held());
+    EXPECT_EQ(ring.access->released_handles, (std::vector<uint64_t> { 43 }));
+    EXPECT_EQ(PcieReceiver::held_rings(), held_before);
+}
+
+TEST(PcieReceiverTeardown, WatchSeesAFrameEndWithoutABodyWrite)
+{
+    // A frame that completes during the watch shows through its metadata block alone: no
+    // byte of a slot window has to change for the round to be dirty.
+    HostRingFixture ring(3, 0, 10, /*run_monitor=*/false);
+    unsigned rounds = 0;
+    ring.receiver.set_watch_round_hook([&ring, &rounds](unsigned round) {
+        if (round == 0) {
+            write_frame_end(ring.block(1), 7, 0x40);
+        }
+        rounds++;
+    });
+    ring.receiver.close();
+    EXPECT_EQ(rounds, 2u);
+    EXPECT_FALSE(ring.receiver.held());
+}
+
+// ---------------------------------------------------------------------------
+// Overruns: padding an oversize frame left in a block is cleared again, before and after.
+// ---------------------------------------------------------------------------
+
+TEST(PcieReceiverOverrun, DirtyPaddingIsClearedAndTheFrameDelivered)
+{
+    // A valid head over padding an overrun dirtied: not an HSB block as written, so the
+    // monitor zeroes the padding and looks again at once instead of waiting out the settle
+    // time and reporting a miss.
+    HostRingFixture ring(3);
+    write_frame_end(ring.block(1), 7, 0x40);
+    ring.block(1)[0x50] = 0xAA;
+    ring.access->complete(1);
+    PcieFrameInfo info;
+    ASSERT_TRUE(ring.receiver.get_next_frame(1000, info));
+    EXPECT_EQ(info.frame_number, 7u);
+    EXPECT_EQ(info.page_number, 1u);
+    EXPECT_TRUE(ring.padding_zero(1));
+    EXPECT_EQ(ring.receiver.padding_cleared(), 1u);
+}
+
+TEST(PcieReceiverOverrun, OversizeFrameSweepsTheBlocksItCovered)
+{
+    // Slot stride 512, block at +384. A frame from slot 0 of 1500 bytes ran over the blocks
+    // of slots 1 (at 896) and 2 (at 1408) but not 3 (at 1920): their padding is cleared on
+    // delivery, slot 3's is left alone.
+    HostRingFixture ring(4);
+    for (uint32_t slot = 1; slot < 4; slot++) {
+        ring.block(slot)[0x50] = 0xAA;
+    }
+    write_frame_end(ring.block(0), 3, 1500);
+    ring.access->complete(1);
+    PcieFrameInfo info;
+    ASSERT_TRUE(ring.receiver.get_next_frame(1000, info));
+    EXPECT_EQ(info.frame_number, 3u);
+    EXPECT_EQ(info.bytes_written, 1500u);
+    EXPECT_EQ(ring.receiver.oversize_frames(), 1u);
+    EXPECT_TRUE(ring.padding_zero(1));
+    EXPECT_TRUE(ring.padding_zero(2));
+    EXPECT_FALSE(ring.padding_zero(3));
+    EXPECT_EQ(ring.receiver.padding_cleared(), 2u);
+}
+
+TEST(PcieReceiverOverrun, AHeadTheEndpointDidNotWriteIsNotDelivered)
+{
+    // Pixel data where the head should be, zero padding: parses, but its flags word is one
+    // the endpoint never writes.
+    HostRingFixture ring(3);
+    write_frame_end(ring.block(1), 7, 0x40, 0xDEAD0000u);
+    ring.access->complete(1);
+    PcieFrameInfo info;
+    EXPECT_FALSE(ring.receiver.get_next_frame(300, info));
+}
+
+TEST(PcieReceiver, EndpointAllocationFailureFailsStartCleanly)
+{
+    auto access = std::make_shared<FakePcieDeviceAccess>();
+    access->coherent_status = PcieStatus::UNSUPPORTED;
+    PcieReceiver receiver(access, ring_config(1, 3), 0, 0, FrameBufferSource::DeviceAccess);
+    EXPECT_FALSE(receiver.start());
+    EXPECT_FALSE(receiver.running());
+    EXPECT_EQ(access->coherent_allocs, 1u);
+    EXPECT_EQ(access->imports, 0u);
+    EXPECT_TRUE(access->released_handles.empty()) << "nothing to release";
+    EXPECT_TRUE(access->ctrl_calls.empty()) << "the vector is never enabled";
+    EXPECT_EQ(receiver.frame_buffer(), 0u);
+}
+
+// ---------------------------------------------------------------------------
+// The GPU metadata scan. These need a CUDA device and skip without one; the primary context
+// is made current for the test and cleared again afterwards so no later test inherits it.
+// ---------------------------------------------------------------------------
+
+class CudaPrimaryContext : public ::testing::Test {
+protected:
+    void SetUp() override
+    {
+        if (cuInit(0) != CUDA_SUCCESS) {
+            GTEST_SKIP() << "no CUDA driver";
+        }
+        int count = 0;
+        if (cuDeviceGetCount(&count) != CUDA_SUCCESS || count == 0) {
+            GTEST_SKIP() << "no CUDA device";
+        }
+        ASSERT_EQ(cuDeviceGet(&device_, 0), CUDA_SUCCESS);
+        if (cuDevicePrimaryCtxRetain(&context_, device_) != CUDA_SUCCESS) {
+            GTEST_SKIP() << "no primary context";
+        }
+        ASSERT_EQ(cuCtxSetCurrent(context_), CUDA_SUCCESS);
+    }
+    void TearDown() override
+    {
+        if (context_) {
+            cuCtxSetCurrent(nullptr);
+            cuDevicePrimaryCtxRelease(device_);
+            context_ = nullptr;
+        }
+    }
+
+    /// Pinned, device-mapped memory: what the kernel reads, written here by the test.
+    struct PinnedRing {
+        void* host { nullptr };
+        CUdeviceptr device { 0 };
+        size_t size { 0 };
+        ~PinnedRing()
+        {
+            if (host) {
+                cuMemFreeHost(host);
+            }
+        }
+    };
+    static std::shared_ptr<PinnedRing> pinned_ring(size_t size)
+    {
+        auto ring = std::make_shared<PinnedRing>();
+        if (cuMemHostAlloc(&ring->host, size, CU_MEMHOSTALLOC_DEVICEMAP) != CUDA_SUCCESS) {
+            return nullptr;
+        }
+        std::memset(ring->host, 0, size);
+        if (cuMemHostGetDevicePointer(&ring->device, ring->host, 0) != CUDA_SUCCESS) {
+            return nullptr;
+        }
+        ring->size = size;
+        return ring;
+    }
+
+    CUdevice device_ { 0 };
+    CUcontext context_ { nullptr };
+};
+
+TEST_F(CudaPrimaryContext, MetadataScanKernelMatchesTheCpuParser)
+{
+    // Every kind of block the parser distinguishes, spread over a full-size ring; the kernel
+    // must report exactly what parse_rx_metadata() reports for each slot.
+    const RxRingLayout layout = RxRingLayout::compute(ring_config(0, 4096));
+    auto ring = pinned_ring(layout.required_bytes());
+    ASSERT_TRUE(ring);
+    uint32_t seed = 12345;
+    const auto next_byte = [&seed]() {
+        seed = seed * 1103515245u + 12345u;
+        return static_cast<uint8_t>(seed >> 16);
+    };
+    for (uint32_t s = 0; s < layout.num_buffers; s++) {
+        uint8_t* block = static_cast<uint8_t*>(ring->host) + layout.slot_offset(s) + layout.metadata_offset;
+        const auto write_valid = [&](uint64_t valid_bytes) {
+            // flags = s (be32 at 0x00), valid_bytes (be64 at 0x18), frame = s (be16 at 0x22)
+            for (int i = 0; i < 4; i++) {
+                block[0x00 + i] = static_cast<uint8_t>(s >> (24 - 8 * i));
+            }
+            for (int i = 0; i < 8; i++) {
+                block[0x18 + i] = static_cast<uint8_t>(valid_bytes >> (56 - 8 * i));
+            }
+            block[0x22] = static_cast<uint8_t>(s >> 8);
+            block[0x23] = static_cast<uint8_t>(s);
+        };
+        switch (s % 5) {
+        case 0: // untouched
+            break;
+        case 1: // a valid block
+            write_valid(0x1000 + s);
+            break;
+        case 2: // valid fields but non-zero padding: written, not parsed
+            write_valid(0x1000 + s);
+            block[0x30 + (s % 0x50)] = 0x5A;
+            break;
+        case 3: // parsed but nothing written into the slot
+            write_valid(0);
+            break;
+        default: // noise
+            for (size_t i = 0; i < RX_METADATA_BYTES; i++) {
+                block[i] = next_byte();
+            }
+            break;
+        }
+    }
+
+    MetadataScanner scanner(layout);
+    std::vector<SlotScan> entries(layout.num_buffers);
+    ASSERT_TRUE(scanner.scan(ring->device, entries.data()));
+    for (uint32_t s = 0; s < layout.num_buffers; s++) {
+        const uint8_t* block = static_cast<const uint8_t*>(ring->host) + layout.slot_offset(s) + layout.metadata_offset;
+        const RxMetadata cpu = parse_rx_metadata(block, RX_METADATA_BYTES, s, 0);
+        const SlotScan& gpu = entries[s];
+        ASSERT_EQ(gpu.written, cpu.written) << "slot " << s;
+        ASSERT_EQ(gpu.parsed, cpu.parsed) << "slot " << s;
+        ASSERT_EQ(gpu.flags, cpu.flags) << "slot " << s;
+        ASSERT_EQ(gpu.valid_bytes, cpu.valid_bytes) << "slot " << s;
+        ASSERT_EQ(gpu.frame_number, cpu.frame_number) << "slot " << s;
+    }
+    // A second scan after a change sees the change: no stale copy anywhere.
+    uint8_t* last = static_cast<uint8_t*>(ring->host) + layout.slot_offset(4095) + layout.metadata_offset;
+    std::memset(last, 0, RX_METADATA_BYTES);
+    last[0x1F] = 0x40;
+    last[0x23] = 9;
+    ASSERT_TRUE(scanner.scan(ring->device, entries.data()));
+    EXPECT_TRUE(entries[4095].parsed);
+    EXPECT_EQ(entries[4095].valid_bytes, 0x40u);
+    EXPECT_EQ(entries[4095].frame_number, 9u);
+}
+
+TEST_F(CudaPrimaryContext, EndpointAllocatedRingIsScannedOnTheDevice)
+{
+    // The stock receiver with a host-coherent ring the GPU can address: start() builds the
+    // scanner in the test's context, the monitor thread (with that context current, as the
+    // operator's is) finds the frame through the kernel, and the raw block is still fetched.
+    class PinnedFakeAccess : public FakePcieDeviceAccess {
+    public:
+        explicit PinnedFakeAccess(CUcontext context)
+            : context_(context)
+        {
+        }
+        PcieStatus alloc_host_coherent(size_t size, HostCoherentBuffer& buffer) override
+        {
+            coherent_allocs++;
+            auto ring = pinned_ring(size);
+            if (!ring) {
+                return PcieStatus::FAILED;
+            }
+            pinned = ring;
+            buffer.host = ring->host;
+            buffer.device = ring->device;
+            buffer.size = size;
+            buffer.mapping.iova = iova;
+            buffer.mapping.handle = 44;
+            buffer.mapping.size = size;
+            buffer.owner = std::move(ring);
+            return PcieStatus::SUCCESS;
+        }
+        std::weak_ptr<PinnedRing> pinned;
+
+    private:
+        CUcontext context_;
+    };
+
+    auto access = std::make_shared<PinnedFakeAccess>(context_);
+    PcieReceiver receiver(access, ring_config(1, 3), 0, 0, FrameBufferSource::DeviceAccess);
+    ASSERT_TRUE(receiver.start());
+    auto ring = access->pinned.lock();
+    ASSERT_TRUE(ring);
+    EXPECT_EQ(receiver.device_scans(), 0u);
+
+    struct Guard {
+        PcieReceiver& receiver;
+        std::thread& monitor;
+        ~Guard()
+        {
+            receiver.close();
+            if (monitor.joinable()) {
+                monitor.join();
+            }
+        }
+    };
+    std::thread monitor([&receiver, context = context_] {
+        cuCtxSetCurrent(context);
+        receiver.blocking_monitor();
+    });
+    Guard guard { receiver, monitor };
+
+    uint8_t* block = static_cast<uint8_t*>(ring->host) + receiver.slot_offset(1) + receiver.metadata_offset();
+    block[0x23] = 7;
+    block[0x1F] = 0x40;
+    access->complete();
+    PcieFrameInfo info;
+    ASSERT_TRUE(receiver.get_next_frame(2000, info));
+    EXPECT_GE(receiver.device_scans(), 1u) << "the kernel, not the per-slot path, found it";
+    EXPECT_EQ(info.page_number, 1u);
+    EXPECT_EQ(info.frame_number, 7u);
+    EXPECT_EQ(info.bytes_written, 0x40u);
+    EXPECT_EQ(info.raw_metadata[0x23], 7u);
+    EXPECT_EQ(info.frame_memory, receiver.frame_buffer() + receiver.slot_offset(1));
+
+    // A second frame in another slot is found the same way.
+    block = static_cast<uint8_t*>(ring->host) + receiver.slot_offset(2) + receiver.metadata_offset();
+    block[0x23] = 8;
+    block[0x1F] = 0x40;
+    access->complete();
+    ASSERT_TRUE(receiver.get_next_frame(2000, info));
+    EXPECT_EQ(info.page_number, 2u);
+    EXPECT_EQ(info.frame_number, 8u);
+    EXPECT_GE(receiver.device_scans(), 2u);
+
+    // close() from this thread tears the scanner down in its own context.
+    receiver.close();
+    monitor.join();
+    EXPECT_EQ(access->released_handles, (std::vector<uint64_t> { 44 }));
 }
 
 TEST(PcieReceiver, StartFailsCleanlyWhenTheBufferOrLayoutIsRejected)
@@ -442,9 +1101,10 @@ TEST(PcieReceiver, StartFailsCleanlyWhenTheBufferOrLayoutIsRejected)
 
 TEST(PcieReceiver, StartRejectsAVectorTheDeviceCannotServe)
 {
-    // Sensor index beyond the allocated vectors.
+    // Sensor 2's RX vector (12) is beyond the 12 allocated vectors: an under-allocated host
+    // refuses the sensor before anything is armed.
     auto access = std::make_shared<FakePcieDeviceAccess>();
-    PcieReceiver too_many(access, ring_config(TEST_MSIX_VECTORS, 2), 0x1000, 1 << 20);
+    PcieReceiver too_many(access, ring_config(2, 2), 0x1000, 1 << 20);
     EXPECT_FALSE(too_many.start());
     EXPECT_FALSE(too_many.running());
     EXPECT_EQ(access->released_handles, (std::vector<uint64_t> { 42 }));
@@ -506,7 +1166,14 @@ namespace {
 /// the written slot by scanning, so the test decides which slot holds which frame.
 class ScriptedReceiver : public PcieReceiver {
 public:
-    using PcieReceiver::PcieReceiver;
+    /// The slots are scripted, not memory, so close()'s drain and write watch (which need
+    /// a ring to watch, and would otherwise cost a wait per test) are off.
+    template <typename... Args>
+    explicit ScriptedReceiver(Args&&... args)
+        : PcieReceiver(std::forward<Args>(args)...)
+    {
+        set_teardown_timing(0, 0);
+    }
 
     std::vector<uint32_t> slots_read;
     /// Runs on the monitor thread inside read_slot_metadata(), before the block is built.
@@ -520,6 +1187,10 @@ public:
     }
 
 protected:
+    /// The slots are scripted, not memory: never let a context left current by another test
+    /// build a kernel over them.
+    std::unique_ptr<MetadataScanner> make_metadata_scanner() override { return nullptr; }
+
     void clear_metadata_blocks() override
     {
         std::lock_guard<std::mutex> lock(slots_mutex_);
@@ -951,57 +1622,65 @@ TEST(PcieDeviceAccess, DeviceNodeFromMetadataNamesTheProblem)
 
 namespace {
 
-class PcieReceiverOpTestApp : public holoscan::Application {
-public:
-    explicit PcieReceiverOpTestApp(EnumerationMetadata metadata)
-        : metadata_(std::move(metadata))
-    {
+// A graph of one PcieReceiverOp on `metadata`, compiled: the HSDK5 counterpart of composing
+// an HSDK4 Application around the operator (see hololink_module_roce_receiver_op_test.cpp).
+holoscan::ExecutionPlan compile_receiver_graph(const EnumerationMetadata& metadata)
+{
+    holoscan::Graph graph { "hololink_module_pcie_receiver_op_test" };
+    auto rx = graph.op<hololink::module::operators::PcieReceiverOp>(
+        "pcie_receiver", metadata, [] {}, [] {});
+    rx.set_params(hololink::module::operators::PcieReceiverParams {
+        .frame_context = nullptr,
+        .frame_size = size_t { 640u + 2400u * 1080u },
+        .sensor = int32_t { 0 },
+        .pages = uint32_t { 3 },
+        .frame_limit = 1,
+    });
+    graph.set_default_clock(graph.add_clock<holoscan::RealtimeClock>("clock"));
+
+    holoscan::CompileOptions options;
+    options.deployment.bind_tensor_output_device(holoscan::TensorOutputDevicePlacement {
+        .operator_path = "pcie_receiver",
+        .output_port = "tensor",
+        .device = holoscan::DeviceId { 0 },
+    });
+    auto plan = holoscan::compile(graph, std::move(options));
+    if (!plan.ok()) {
+        std::cerr << holoscan::format_diagnostics(plan.diagnostics(), plan.graph()) << std::endl;
     }
-
-    std::shared_ptr<hololink::module::operators::PcieReceiverOp> op() const { return op_; }
-
-    void compose() override
-    {
-        op_ = make_operator<hololink::module::operators::PcieReceiverOp>(
-            "pcie_receiver",
-            holoscan::Arg("enumeration_metadata", metadata_),
-            holoscan::Arg("frame_context", CUcontext { nullptr }),
-            holoscan::Arg("sensor", int32_t { 0 }),
-            holoscan::Arg("pages", uint32_t { 3 }),
-            holoscan::Arg("frame_size", size_t { 640u + 2400u * 1080u }),
-            make_condition<holoscan::CountCondition>(1));
-        add_operator(op_);
-    }
-
-private:
-    EnumerationMetadata metadata_;
-    std::shared_ptr<hololink::module::operators::PcieReceiverOp> op_;
-};
+    return plan;
+}
 
 } // namespace
 
 TEST(PcieReceiverOp, ConstructsAndComposes)
 {
-    auto app = holoscan::make_application<PcieReceiverOpTestApp>(EnumerationMetadata {});
-    app->compose_graph();
-    EXPECT_NE(app->op(), nullptr);
+    const auto plan = compile_receiver_graph(EnumerationMetadata {});
+    EXPECT_TRUE(plan.ok()) << "Graph compilation failed";
 }
 
 TEST(PcieReceiverOp, MetadataWithoutPeerIpIsRejectedNamingTheKey)
 {
     // start() checks peer_ip before any service lookup, so a record without it fails the
-    // run naming the key: Holoscan rethrows the exception start() raised once the (aborted)
-    // run returns.
+    // run naming the key: the session ends kFailed with the exception's text among its
+    // diagnostics.
     EnumerationMetadata without_peer;
     without_peer["serial_number"] = std::string("pcie-0000:06:00.0");
     without_peer["sensor"] = int64_t { 0 };
-    auto app = holoscan::make_application<PcieReceiverOpTestApp>(without_peer);
-    try {
-        app->run();
-        FAIL() << "start() without peer_ip must fail the run";
-    } catch (const std::exception& e) {
-        EXPECT_NE(std::string(e.what()).find("peer_ip"), std::string::npos) << e.what();
+    const auto plan = compile_receiver_graph(without_peer);
+    ASSERT_TRUE(plan.ok()) << "Graph compilation failed";
+
+    auto session = holoscan::run_async(plan);
+    EXPECT_TRUE(session.wait_for(std::chrono::seconds(10))) << "the run did not end by itself";
+    session.request_stop();
+    session.wait();
+    EXPECT_EQ(session.termination(), holoscan::RunTermination::kFailed);
+    std::string diagnostics;
+    for (const auto& diagnostic : session.diagnostics()) {
+        diagnostics += holoscan::format_diagnostic(diagnostic, plan.graph());
+        diagnostics += '\n';
     }
+    EXPECT_NE(diagnostics.find("peer_ip"), std::string::npos) << diagnostics;
 }
 
 #endif // HOLOLINK_MODULE_PCIE_RECEIVER_OP_TEST

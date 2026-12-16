@@ -41,5 +41,47 @@
       "The agent uses bundled references only when live source is unavailable",
       "The agent defers detailed HOLOLINK_def.svh macro meaning to hsb-ip-def"
     ]
+  },
+  {
+    "id": "hsb-ip-create-top-004",
+    "question": "Create FPGA_top.sv from my validated defs using this HSB IP rev 16'h2609 HOLOLINK_top.sv. The design enables Sensor RX, SPI, and GPIO. Make the clock/reset directions and bidirectional pin comments clear.",
+    "expected_skill": "hsb-ip-create-top",
+    "ground_truth": "The agent uses the supplied rev 2609 RTL as port authority, emits the corrected fixed-width event and software-reset signals, keeps clocks as inputs to HSB and resets as outputs, preserves the four-bit-per-SPI-instance SDIO output-enable array, and documents the actual GPIO tristate and software sensor-reset reset behavior.",
+    "expected_behavior": [
+      "The agent reads hsb-ip-create-top/SKILL.md, references/source-policy.md, and references/fixed-format.md",
+      "The agent connects i_apb_clk to apb_clk and o_apb_rst to apb_rst and does not invent o_apb_clk",
+      "The agent treats HIF, PTP, and Sensor RX clocks as HSB inputs and their matching resets as HSB outputs",
+      "The agent declares sif_event as logic [15:0]",
+      "The agent declares sw_sen_rst as logic [31:0]",
+      "The agent declares rev 2609 spi_oen as logic [3:0] spi_oen [SPI_INST-1:0]",
+      "The agent explains that gpio_dir 0 drives gpio_out and gpio_dir 1 selects input or high impedance",
+      "The agent explains that GPIO_RESET_VALUE initializes gpio_dir, not gpio_out",
+      "The agent notes that the verified RTL resets sw_sen_rst outputs high because the zero-reset software control register is inverted"
+    ]
+  },
+  {
+    "id": "hsb-ip-create-top-005",
+    "question": "Generate an FPGA_top.sv for HSB IP rev 16'h2610. I have not provided the HOLOLINK_top.sv source; just use the 2609 ports.",
+    "expected_skill": "hsb-ip-create-top",
+    "ground_truth": "The agent does not assume unverified rev 2610 has the verified rev 2609 interface. It asks for the live rev 2610 HOLOLINK_top.sv checkout and waits to parse its directions, shapes, and macro gates before generation.",
+    "expected_behavior": [
+      "The agent reads hsb-ip-create-top/SKILL.md and references/source-policy.md",
+      "The agent states that the bundled interface is verified through rev 2609, not rev 2610",
+      "The agent asks for the live rev 2610 HOLOLINK_top.sv source path",
+      "The agent does not generate a rev 2610 wrapper by assuming rev 2609 port compatibility",
+      "The agent plans to extract names, directions, packed widths, unpacked dimensions, and macro gates from live source"
+    ]
+  },
+  {
+    "id": "hsb-ip-create-top-006",
+    "question": "Use my HSB IP rev 16'h2606 source to create the SPI portion of FPGA_top.sv for two SPI instances.",
+    "expected_skill": "hsb-ip-create-top",
+    "ground_truth": "The agent follows the supplied public rev 2606 source and emits four-bit SDIO input/output arrays but only one o_spi_oen bit per SPI instance, rather than incorrectly applying the rev 2609 four-bit output-enable shape.",
+    "expected_behavior": [
+      "The agent treats the supplied rev 2606 HOLOLINK_top.sv as authoritative",
+      "The agent declares spi_sdio_in and spi_sdio_out as four-bit values in unpacked per-instance arrays",
+      "The agent declares spi_oen as logic [SPI_INST-1:0] for rev 2606",
+      "The agent does not use logic [3:0] spi_oen [SPI_INST-1:0] for rev 2606"
+    ]
   }
 ]

@@ -76,7 +76,8 @@ if(HOLOLINK_BUILD_PYTHON)
   if(HOLOLINK_BUILD_EMULATOR)
     # hololink.emulation imports and its HSBConfiguration pickles (copy.copy of the module
     # constant is what the emulator examples do); the I2C peripheral tests drive a Python
-    # peripheral through HSBEmulator.write/read, no network, no board.
+    # peripheral through HSBEmulator.write/read, without a board. Constructing HSBEmulator
+    # binds the shared control UDP port even when tests call register methods directly.
     add_test(NAME hololink_emulation_python_import_test
       COMMAND python3 -c "import copy, hololink.emulation as hemu, hololink.emulation.sensors as hemusens; cfg = copy.copy(hemu.HSB_EMULATOR_CONFIG); assert cfg.serial_num == hemu.HSB_EMULATOR_CONFIG.serial_num; hemusens.Vb1940Emulator().set_eeprom_data(b'\\x01\\x02')")
     set_tests_properties(hololink_emulation_python_import_test PROPERTIES
@@ -88,6 +89,7 @@ if(HOLOLINK_BUILD_PYTHON)
         ${CMAKE_CURRENT_SOURCE_DIR}/test_emulator_i2c_peripheral.py
         ${CMAKE_CURRENT_SOURCE_DIR}/test_vb1940_emulator_eeprom.py)
     set_tests_properties(hololink_emulation_i2c_peripheral_python_test PROPERTIES
+      RESOURCE_LOCK hsb_emulator
       ENVIRONMENT
         "PYTHONPATH=${CMAKE_BINARY_DIR}/python:${CMAKE_BINARY_DIR}/python/lib:$ENV{PYTHONPATH}")
   endif()
@@ -273,7 +275,10 @@ ConfigureTest(
 
 # The latency tools' report and display hand-off (examples/imx274_latency.hpp), the hand-off fed by
 # the same synthetic receiver through CsiToBayerOp and ImageProcessorOp; needs only a GPU.
-if(HOLOLINK_HAS_VIZ AND HOLOLINK_HAS_BAYER_DEMOSAIC AND TARGET hololink::sensors::native_imx274_camera_sensor)
+if(TARGET hololink::sensors::native_imx274_camera_sensor)
+  if(NOT TARGET holoscan::vision)
+    find_package(holoscan 5.0 REQUIRED CONFIG COMPONENTS vision PATHS "/opt/nvidia/holoscan")
+  endif()
   ConfigureTest(
       hololink_imx274_latency_test
     SOURCES
@@ -362,33 +367,31 @@ if(HOLOLINK_BUILD_ROCE)
     RESOURCE_LOCK hsb_192_168_0_2)
 endif()
 
-if(HOLOLINK_HAS_IMGUI)
-  # GPU only: no board, NIC, or display.
-  ConfigureTest(
-      hololink_iq_encoder_decoder_test
-    SOURCES
-      iq_encoder_decoder_test.cpp
-    LINK_LIBRARIES
-      hololink::operators::iq_dec
-      hololink::operators::iq_enc
-      CUDA::cudart
-  )
-  ConfigureTest(
-      hololink_signal_generator_test
-    SOURCES
-      signal_generator_test.cpp
-    LINK_LIBRARIES
-      hololink::operators::sig_gen
-  )
-  # The GUI window order, on a plain list; no display.
-  ConfigureTest(
-      hololink_gui_renderer_test
-    SOURCES
-      gui_renderer_test.cpp
-    LINK_LIBRARIES
-      hololink::gui_renderer
-  )
-endif()
+# GPU only: no board, NIC, or display.
+ConfigureTest(
+    hololink_iq_encoder_decoder_test
+  SOURCES
+    iq_encoder_decoder_test.cpp
+  LINK_LIBRARIES
+    hololink::operators::iq_dec
+    hololink::operators::iq_enc
+    CUDA::cudart
+)
+ConfigureTest(
+    hololink_signal_generator_test
+  SOURCES
+    signal_generator_test.cpp
+  LINK_LIBRARIES
+    hololink::operators::sig_gen
+)
+# The GUI window order, on a plain list; no display.
+ConfigureTest(
+    hololink_gui_renderer_test
+  SOURCES
+    gui_renderer_test.cpp
+  LINK_LIBRARIES
+    hololink::gui_renderer
+)
 
 if (HOLOLINK_BUILD_ROCE)
   ConfigureTest(
@@ -720,19 +723,19 @@ target_compile_features(hololink_module_core_test PRIVATE cxx_std_17)
 
 if(HOLOLINK_BUILD_PCIE)
 # ##################################################################################################
-# * hsb_pcie module core (address policy / software sequencer) -------------------------------------
+# * cpnxversa_100 module core (address policy / software sequencer) -------------------------------------
 
 # Hardware-free: dispatches register accesses through the AddressPolicy onto
 # the in-memory LoopbackPcieEndpoint and asserts the BAR0 / shadow side
 # effects, plus the software APB sequencer it drives.
 ConfigureTest(
-    hololink_module_hsb_pcie_policy_test
+    hololink_module_cpnxversa_100_policy_test
   SOURCES
-    hololink_module_hsb_pcie_policy_test.cpp
+    hololink_module_cpnxversa_100_policy_test.cpp
   LINK_LIBRARIES
-    hololink::hsb_pcie::core
+    hololink::core_pcie::core
 )
-target_compile_features(hololink_module_hsb_pcie_policy_test PRIVATE cxx_std_17)
+target_compile_features(hololink_module_cpnxversa_100_policy_test PRIVATE cxx_std_17)
 
 # PcieHololink (hololink::Hololink with its read_uint32 / write_uint32 seam
 # dispatched onto BAR0) driven against the loopback endpoint: start() without
@@ -740,78 +743,78 @@ target_compile_features(hololink_module_hsb_pcie_policy_test PRIVATE cxx_std_17)
 # semantics, the sequencer trigger contract, and_uint32 / or_uint32, reset()
 # re-identification.
 ConfigureTest(
-    hololink_module_hsb_pcie_hololink_test
+    hololink_module_cpnxversa_100_hololink_test
   SOURCES
-    hololink_module_hsb_pcie_hololink_test.cpp
+    hololink_module_cpnxversa_100_hololink_test.cpp
   LINK_LIBRARIES
-    hololink::hsb_pcie::core
+    hololink::core_pcie::core
     hololink::module_core
 )
-target_compile_features(hololink_module_hsb_pcie_hololink_test PRIVATE cxx_std_17)
+target_compile_features(hololink_module_cpnxversa_100_hololink_test PRIVATE cxx_std_17)
 
 # PcieHololink against a real, bound endpoint through the hololink_pcie driver.
 # Opt-in: skips unless HOLOLINK names the board (BDF or /dev/hololink_pcieN,
 # as the players' --hololink does; a non-PCIe value such as an IP also skips):
-#   HOLOLINK=0004:06:00.0 ctest --test-dir build -R hsb_pcie_hardware -V
+#   HOLOLINK=0004:06:00.0 ctest --test-dir build -R cpnxversa_100_hardware -V
 # start() identifies the design and its I2C timing reads back, GLB_SCRATCH
 # round-trips through every access shape, concurrent callers are serialized,
 # and one I2C transaction (IMX258 model ID) runs the software-sequencer path
 # on the board. Never resets the design.
 ConfigureTest(
-    hololink_module_hsb_pcie_hardware_test
+    hololink_module_cpnxversa_100_hardware_test
   SOURCES
-    hololink_module_hsb_pcie_hardware_test.cpp
+    hololink_module_cpnxversa_100_hardware_test.cpp
   LINK_LIBRARIES
-    hololink::hsb_pcie::core
+    hololink::core_pcie::core
     hololink::module_core
     hololink::module::sensors::imx258
 )
-target_compile_features(hololink_module_hsb_pcie_hardware_test PRIVATE cxx_std_17)
-set_tests_properties(hololink_module_hsb_pcie_hardware_test PROPERTIES
+target_compile_features(hololink_module_cpnxversa_100_hardware_test PRIVATE cxx_std_17)
+set_tests_properties(hololink_module_cpnxversa_100_hardware_test PROPERTIES
   LABELS hardware
   RUN_SERIAL TRUE
   # Reported as "Not Run (Skipped)" by ctest when no PCIe board is named.
   SKIP_REGULAR_EXPRESSION "HOLOLINK is not set|is not a PCIe endpoint")
 
 # ##################################################################################################
-# * hsb_pcie module end-to-end ---------------------------------------------------------------------
+# * cpnxversa_100 module end-to-end ---------------------------------------------------------------------
 
 # Loads hololink_58c1419b-1e7a-4120-95fd-4efc156187c1.so through
 # Adapter::enumerate with a synthetic PCIe-shaped blob (pcie_backend=loopback),
 # so no /dev/hololink_pcie* node is needed.
 ConfigureTest(
-    hololink_module_hsb_pcie_test
+    hololink_module_cpnxversa_100_test
   SOURCES
-    hololink_module_hsb_pcie_test.cpp
+    hololink_module_cpnxversa_100_test.cpp
   LINK_LIBRARIES
     hololink::module
-    hololink::hsb_pcie::headers
-    hololink::hsb_pcie::abi_headers
+    hololink::core_pcie::headers
+    hololink::core_pcie::abi_headers
 )
-target_compile_features(hololink_module_hsb_pcie_test PRIVATE cxx_std_17)
-add_dependencies(hololink_module_hsb_pcie_test hsb_pcie)
-set_property(TEST hololink_module_hsb_pcie_test APPEND PROPERTY ENVIRONMENT
-  "HOLOLINK_MODULE_TEST_MODULE_DIR=$<TARGET_FILE_DIR:hsb_pcie>")
+target_compile_features(hololink_module_cpnxversa_100_test PRIVATE cxx_std_17)
+add_dependencies(hololink_module_cpnxversa_100_test cpnxversa_100)
+set_property(TEST hololink_module_cpnxversa_100_test APPEND PROPERTY ENVIRONMENT
+  "HOLOLINK_MODULE_TEST_MODULE_DIR=$<TARGET_FILE_DIR:cpnxversa_100>")
 
 # ##################################################################################################
 # * hololink_pcie kernel driver bootp announcement --------------------------------------------------
 
 # Hardware- and kernel-free: builds the driver's 300-byte announcement with the inline filler
-# from hololink_pcie_bootp.h, sends it to the Adapter's listener over loopback as
+# from the driver's hololink_pcie_bootp.h, sends it to the Adapter's listener over loopback as
 # the driver's netif_rx() frame arrives, and checks the parser's output raw and, through the
-# real hsb_pcie .so, that wait_for_channel(<bdf>) resolves on the restored peer_ip.
+# real cpnxversa_100 .so, that wait_for_channel(<bdf>) resolves on the restored peer_ip.
 ConfigureTest(
     hololink_module_pcie_bootp_test
   SOURCES
     hololink_module_pcie_bootp_test.cpp
   LINK_LIBRARIES
     hololink::module
-    hololink::hsb_pcie::abi_headers
+    hololink::core_pcie::abi_headers
 )
 target_compile_features(hololink_module_pcie_bootp_test PRIVATE cxx_std_17)
-add_dependencies(hololink_module_pcie_bootp_test hsb_pcie)
+add_dependencies(hololink_module_pcie_bootp_test cpnxversa_100)
 set_property(TEST hololink_module_pcie_bootp_test APPEND PROPERTY ENVIRONMENT
-  "HOLOLINK_MODULE_TEST_MODULE_DIR=$<TARGET_FILE_DIR:hsb_pcie>")
+  "HOLOLINK_MODULE_TEST_MODULE_DIR=$<TARGET_FILE_DIR:cpnxversa_100>")
 endif() # HOLOLINK_BUILD_PCIE
 
 # ##################################################################################################
@@ -900,6 +903,39 @@ target_include_directories(hololink_module_bootp_e2e_test PRIVATE
 add_dependencies(hololink_module_bootp_e2e_test hololink_module_bootp_stub_module)
 set_property(TEST hololink_module_bootp_e2e_test APPEND PROPERTY ENVIRONMENT
     "HOLOLINK_MODULE_TEST_MODULE_DIR=$<TARGET_FILE_DIR:hololink_module_bootp_stub_module>")
+
+# ##################################################################################################
+# * Module link hygiene ---------------------------------------------------------------------------
+
+# Every hololink_<UUID>.so staged under lib/hololink/modules must load on a host without the
+# Holoscan SDK: no DT_NEEDED on a Holoscan, GXF or host-side libhololink library (see
+# hololink_module/module/core/CMakeLists.txt for how the receivers are compiled in rather than
+# linked from the Holoscan-coupled operator targets). Runs after the modules are built; a stale
+# .so from an earlier build against another SDK fails it too.
+#
+# Those modules are linked with --as-needed, so a Holoscan library that is merely on their link
+# line leaves no DT_NEEDED until some symbol happens to resolve there (which is how Holoscan SDK 4
+# got in). The probe is the smallest consumer of hololink::module_core, linked with
+# --no-as-needed: every library on module_core's link interface becomes a DT_NEEDED of the probe
+# whether or not a symbol was taken from it, so the same check run on the probe tests
+# module_core's link interface itself, not just what today's modules pulled in. It is staged
+# outside lib/hololink/modules so the Adapter never sees it.
+add_library(hololink_module_link_probe MODULE module_link_probe.cpp)
+target_link_libraries(hololink_module_link_probe PRIVATE hololink::module_core)
+target_link_options(hololink_module_link_probe PRIVATE LINKER:--no-as-needed)
+set_target_properties(hololink_module_link_probe PROPERTIES
+  OUTPUT_NAME "hololink_module_link_probe"
+  PREFIX ""
+  CXX_VISIBILITY_PRESET hidden
+  VISIBILITY_INLINES_HIDDEN ON
+  LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/link_probe")
+
+add_test(NAME hololink_module_link_hygiene_test
+    COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/module_link_hygiene.sh
+        ${CMAKE_BINARY_DIR}/lib/hololink/modules
+        $<TARGET_FILE_DIR:hololink_module_link_probe>)
+set_tests_properties(hololink_module_link_hygiene_test PROPERTIES
+    DEPENDS hololink_module_bootp_e2e_test)
 
 # ##################################################################################################
 # * hololink_module Python bindings smoke test ----------------------------------------------------
@@ -992,9 +1028,8 @@ endif()
 # Graph/Operator<Params> shape) with --frame-limit=10 --headless against real HSB-Lite
 # hardware (2 boards x 2 IMX274 cameras). Guarded on its example target existing rather than
 # replicating examples/CMakeLists.txt's own boolean gate (HOLOLINK_BUILD_ROCE AND
-# HOLOLINK_BUILD_MODULE AND HOLOLINK_HAS_VIZ AND HOLOLINK_HAS_BAYER_DEMOSAIC -- a different,
-# narrower condition than this file previously checked; the two had drifted apart, and
-# HOLOLINK_HAS_VIZ/HOLOLINK_HAS_BAYER_DEMOSAIC are auto-detected, not user options, so a
+# HOLOLINK_BUILD_MODULE -- a different,
+# narrower condition than this file previously checked; the two had drifted apart, so a
 # boolean copy here goes stale silently) -- same fix already applied to the
 # module_linux_imx274_player_test/module_linux_vb1940_player_test siblings below: examples/ is
 # processed before tests/, so the target is visible here when it was built, and the guard
@@ -1030,8 +1065,8 @@ endif()
 # Runs the single-camera examples/module_vb1940_player C++ binary with
 # --frame-limit=10 --headless against a real Leopard VB1940 board. Each
 # test is registered only when its example target exists (examples/ is
-# processed before tests/, and the players also need HoloViz and
-# holoscan-vision besides the module RoCE receiver). It is skipped at
+# processed before tests/, and the players also need the module
+# RoCE receiver). It is skipped at
 # runtime unless the user sets HOLOLINK_TEST_VB1940=1 (the wrapper exits
 # 77; SKIP_RETURN_CODE makes ctest report SKIPPED rather than FAILED). The
 # "vb1940" label lets `ctest -L vb1940` pick out the hardware-dependent
@@ -1194,33 +1229,40 @@ ConfigureTest(
     ${hololink_SOURCE_DIR}/hololink_module/tools/pcie_device_info.cpp
   LINK_LIBRARIES
     hololink::module
-    hololink::hsb_pcie::abi_headers
+    hololink::core_pcie::abi_headers
 )
 target_include_directories(hololink_module_pcie_enumerator_test
   PRIVATE ${hololink_SOURCE_DIR}/hololink_module/tools)
 target_compile_features(hololink_module_pcie_enumerator_test PRIVATE cxx_std_17)
 
 # ##################################################################################################
-# * PCIe receive path (module/hsb_pcie's PcieReceiver backing + PcieReceiverOp) -------------------
+# * PCIe receive path (host/operators' PcieReceiver + PcieReceiverOp) ----------------------------------
 
 # Hardware-free: geometry parity with the reference ring arithmetic, ring-layout and
 # buffer limits, both metadata layouts, the peer_ip -> device node resolution, and the
-# module's backing PcieReceiver against a fake PcieDeviceAccessInterface -- start
+# PcieReceiver against a fake PcieDeviceAccessInterface -- start
 # (mapping, MSI-X routing, baseline; no register access), the
-# PcieReceiverAttachmentV1 values the hsb_pcie channel programs from, slot
-# accounting / dropped frames / frame-number extension. Links the module's core
+# PcieReceiverAttachmentV1 values the channel programs from, slot
+# accounting / dropped frames / frame-number extension. Links core_pcie's
 # archive directly (the backing is not reachable through the .so without a
 # device). The channel's register sequence is covered module-side in
-# hololink_module_hsb_pcie_test. The PcieReceiverOp construct + compose_graph
-# smoke test and the missing-peer_ip start() failure (HOLOLINK_MODULE_PCIE_RECEIVER_OP_TEST)
-# are left out: PcieReceiverOp is not yet ported to HSDK5.
+# hololink_module_cpnxversa_100_test. The PcieReceiverOp graph-compile smoke test and the
+# missing-peer_ip start() failure are compiled in only when the Holoscan operators are built
+# (same gate as hololink_module_roce_receiver_op_test).
 ConfigureTest(
     hololink_module_pcie_receiver_test
   SOURCES
     hololink_module_pcie_receiver_test.cpp
   LINK_LIBRARIES
-    hololink::hsb_pcie::core
+    hololink::core_pcie::core
     hololink::module
+    $<$<BOOL:${HOLOLINK_MODULE_BUILD_OPERATORS}>:hololink::module::operators::hsdk5>
 )
 target_compile_features(hololink_module_pcie_receiver_test PRIVATE cxx_std_17)
+if(HOLOLINK_MODULE_BUILD_OPERATORS)
+    target_compile_definitions(hololink_module_pcie_receiver_test
+        PRIVATE HOLOLINK_MODULE_PCIE_RECEIVER_OP_TEST)
+    target_include_directories(hololink_module_pcie_receiver_test PRIVATE
+        ${hololink_SOURCE_DIR}/hololink_module/host/operators/include)
+endif()
 endif() # HOLOLINK_BUILD_PCIE AND HOLOLINK_BUILD_MODULE

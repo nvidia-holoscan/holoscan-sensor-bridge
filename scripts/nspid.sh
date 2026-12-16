@@ -23,7 +23,7 @@ if [ $# -lt 2 ] ; then
 	exit 1
 fi
 
-INTERFACE=$1
+INTERFACE="$1"
 shift
 
-ip netns pids ns_$INTERFACE | xargs ps -o pid,command -p | grep "$@" | awk '{print $1}'
+ip netns pids "ns_$INTERFACE" | xargs -r ps -o pid,command -p | grep "$@" | awk '{print $1}'

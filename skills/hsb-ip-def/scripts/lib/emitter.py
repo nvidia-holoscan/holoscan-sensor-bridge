@@ -298,7 +298,7 @@ GENERIC_DEFAULTS["init_reg"] = []
 # -----------------------------------------------------------------------------
 
 _RX_ARRAY_KEYS = (
-    "sif_rx_widths", "sif_rx_packetizer_en",
+    "sif_rx_widths", "sif_rx_packetizer_en", "sif_rx_pck_patterns",
     "sif_rx_vp_count", "sif_rx_sort_resolution",
     "sif_rx_vp_size", "sif_rx_num_cycles",
 )
@@ -465,6 +465,12 @@ def _array_uniform_or_positional(name: str, size_macro: str,
     return f"{line}\n"
 
 
+def _assignment_pattern_macro(name: str, values: List[Any]) -> str:
+    """Render a positional SystemVerilog assignment-pattern macro."""
+    body = ", ".join(str(value) for value in values)
+    return f"    `define {name} '{{{body}}}\n"
+
+
 def emit_svh(p: Dict[str, Any]) -> str:
     """Render a Profile dict to a HOLOLINK_def.svh string in corpus style."""
     lines: List[str] = []
@@ -557,6 +563,9 @@ def emit_svh(p: Dict[str, Any]) -> str:
             a(_array_default("SIF_RX_PACKETIZER_EN", "`SENSOR_RX_IF_INST", "1"))
         else:
             a(_array_uniform_or_positional("SIF_RX_PACKETIZER_EN", "`SENSOR_RX_IF_INST", pen))
+        patterns = p.get("sif_rx_pck_patterns")
+        if patterns is not None:
+            a(_assignment_pattern_macro("SIF_RX_PCK_PATTERNS", patterns))
         # The four "do not change" arrays
         for name, key in [("SIF_RX_VP_COUNT", "sif_rx_vp_count"),
                           ("SIF_RX_SORT_RESOLUTION", "sif_rx_sort_resolution"),

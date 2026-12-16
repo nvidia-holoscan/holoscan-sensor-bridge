@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: Copyright (c) 2025 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ * SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  * SPDX-License-Identifier: Apache-2.0
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
@@ -810,8 +810,8 @@ CalibrationData NativeVb1940Sensor::parse_calibration_data(const std::vector<dou
         calib_data.distortion_parameters[right_index][i] = data[16 + i];
     }
 
-    calib_data.R = std::array<double, 3>({ data[24], data[25], data[26] });
-    calib_data.T = std::array<double, 3>({ data[27], data[28], data[29] });
+    calib_data.R = std::array<double, 3>({ { data[24], data[25], data[26] } });
+    calib_data.T = std::array<double, 3>({ { data[27], data[28], data[29] } });
     return calib_data;
 }
 

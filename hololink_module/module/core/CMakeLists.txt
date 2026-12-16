@@ -41,11 +41,36 @@ target_link_libraries(hololink_module_core
 # hololink::module_core (mirroring hololink::module on the host): every
 # per-board module inherits it through the link, and because the macro
 # is baked into this target's PCH too, the PCH the modules reuse stays
-# flag-consistent. hololink::module_core also propagates the legacy ibverbs
-# receiver so the construct TU links it when RoCE is on.
+# flag-consistent.
+#
+# The RoCE receiver class (hololink::operators::RoceReceiver, the ibverbs
+# transport behind RoceReceiverV1) is compiled directly into
+# hololink::module_core, like the software receiver below, rather than
+# linked from the legacy hololink::operators::roce_receiver target. That
+# target also holds RoceReceiverOp, and its base_receiver_op dependency
+# carries holoscan::core as a usage requirement, so linking it put the
+# whole Holoscan SDK on every module's link line: harmless under
+# --as-needed only until something else on that line resolves a symbol
+# (on Holoscan SDK 4 the GXF libraries did, for yaml-cpp and libstdc++,
+# and every module then needed libgxf_app.so). hololink::module_core must
+# not carry Holoscan in its link interface: Holoscan promises no ABI
+# stability, so a board module that recorded it would have to be rebuilt
+# for every SDK release and could not load on a host without one. That is
+# a rule for this target, not for the framework: a part of the system that
+# does need Holoscan can be a module of its own, which is what the module
+# design is for. hololink_module_link_hygiene_test checks both the staged
+# modules and this target's link interface itself, through a probe .so
+# linked against it with --no-as-needed (tests/CMakeLists.txt).
+# roce_receiver.cpp itself needs only the CUDA driver, ibverbs (its header
+# includes <infiniband/verbs.h>, hence PUBLIC) and hololink::core.
 if(HOLOLINK_BUILD_ROCE)
+    find_package(ibverbs REQUIRED)
     target_compile_definitions(hololink_module_core PUBLIC HOLOLINK_BUILD_ROCE)
-    target_link_libraries(hololink_module_core PUBLIC hololink::operators::roce_receiver)
+    target_sources(hololink_module_core
+        PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/../../../src/hololink/operators/roce_receiver/roce_receiver.cpp)
+    target_include_directories(hololink_module_core PUBLIC ${ibverbs_INCLUDE_DIRS})
+    target_link_libraries(hololink_module_core PUBLIC ${ibverbs_LIBRARIES})
 endif()
 
 # The software (Linux) receiver class. Compiled directly into

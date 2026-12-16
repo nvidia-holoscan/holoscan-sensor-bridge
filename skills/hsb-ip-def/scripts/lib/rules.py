@@ -40,7 +40,7 @@ KNOWN_IP_MACROS: Set[str] = {
     # Sensor datapath
     "DATAPATH_WIDTH", "DATAKEEP_WIDTH", "DATAUSER_WIDTH",
     # Sensor RX
-    "SENSOR_RX_IF_INST", "SIF_RX_DATA_GEN",
+    "SENSOR_RX_IF_INST", "SIF_RX_DATA_GEN", "SIF_RX_PCK_PATTERNS",
     # Sensor TX
     "SENSOR_TX_IF_INST",
     # Host
@@ -147,6 +147,48 @@ def array_int_elements(parsed: ParsedDef, name: str) -> List[Tuple[int, Optional
             v = eval_expr(e, parsed.defines)
         out.append((i, v))
     return out
+
+
+def _split_assignment_pattern(value: str) -> Optional[Tuple[bool, List[str]]]:
+    """Parse a simple SystemVerilog assignment pattern.
+
+    Returns ``(is_default, values)`` or ``None`` when delimiters are malformed.
+    """
+    text = value.strip()
+    assignment_prefix = chr(39) + "{"
+    if not (text.startswith(assignment_prefix) and text.endswith("}")):
+        return None
+    body = text[2:-1].strip()
+    if not body:
+        return None
+    parts: List[str] = []
+    current: List[str] = []
+    depth = 0
+    for char in body:
+        if char in "([{":
+            depth += 1
+        elif char in ")]}":
+            depth -= 1
+            if depth < 0:
+                return None
+        if char == "," and depth == 0:
+            part = "".join(current).strip()
+            if not part:
+                return None
+            parts.append(part)
+            current = []
+        else:
+            current.append(char)
+    if depth != 0:
+        return None
+    last = "".join(current).strip()
+    if not last:
+        return None
+    parts.append(last)
+    if len(parts) == 1 and parts[0].lower().startswith("default:"):
+        default_value = parts[0].split(":", 1)[1].strip()
+        return (True, [default_value]) if default_value else None
+    return False, parts
 
 
 # -----------------------------------------------------------------------------
@@ -363,12 +405,12 @@ def check_sensor_rx(p: ParsedDef) -> List[Finding]:
             out.append(_err("HD-E302", arr.line, "SIF_RX_PACKETIZER_EN",
                 f"SIF_RX_PACKETIZER_EN array length ({length}) must equal SENSOR_RX_IF_INST ({inst})."))
         for idx, val in array_int_elements(p, "SIF_RX_PACKETIZER_EN"):
-            if val is not None and val not in (0, 1):
+            if val is not None and val not in (0, 1, 2):
                 out.append(_err("HD-E126", arr.line, "SIF_RX_PACKETIZER_EN",
-                    f"SIF_RX_PACKETIZER_EN[{idx}] must be 0 or 1. Got: {val}"))
+                    f"SIF_RX_PACKETIZER_EN[{idx}] must be 0, 1, or 2. Got: {val}"))
     # Conditional length on the four "do not change" arrays
     pen_elements = array_int_elements(p, "SIF_RX_PACKETIZER_EN")
-    any_enabled = any(v == 1 for _, v in pen_elements) if pen_elements else False
+    any_enabled = any(v in (1, 2) for _, v in pen_elements) if pen_elements else False
     for arr_name, e_id in [
         ("SIF_RX_VP_COUNT", "HD-E303"),
         ("SIF_RX_SORT_RESOLUTION", "HD-E304"),
@@ -397,6 +439,36 @@ def check_sensor_rx(p: ParsedDef) -> List[Finding]:
                 out.append(_info("HD-I001", p.arrays[arr_name].line, arr_name,
                     f"{arr_name}[{idx_str}] is a don't-care because the corresponding "
                     f"SIF_RX_PACKETIZER_EN entries are 0; values ignored by the IP."))
+    static_indices = [idx for idx, value in pen_elements if value == 2]
+    if static_indices:
+        if not is_defined(p, "SIF_RX_PCK_PATTERNS"):
+            out.append(_warn("HD-W308", None, "SIF_RX_PCK_PATTERNS",
+                "Static packetizer mode is enabled but SIF_RX_PCK_PATTERNS is omitted. "
+                "This is legal, but every generated static catalog pattern will be synthesized."))
+        else:
+            raw_patterns = define_value(p, "SIF_RX_PCK_PATTERNS") or ""
+            parsed_patterns = _split_assignment_pattern(raw_patterns)
+            line = p.defines["SIF_RX_PCK_PATTERNS"][1]
+            if parsed_patterns is None:
+                out.append(_err("HD-E310", line, "SIF_RX_PCK_PATTERNS",
+                    "SIF_RX_PCK_PATTERNS must be a SystemVerilog assignment pattern, "
+                    "for example a default assignment containing PKT_CSI2_RAW10."))
+            else:
+                is_default, masks = parsed_patterns
+                if not is_default and len(masks) != inst:
+                    out.append(_err("HD-E310", line, "SIF_RX_PCK_PATTERNS",
+                        f"SIF_RX_PCK_PATTERNS positional length ({len(masks)}) must equal "
+                        f"SENSOR_RX_IF_INST ({inst})."))
+                else:
+                    resolved_masks = masks * inst if is_default else masks
+                    for idx in static_indices:
+                        mask = resolved_masks[idx].strip()
+                        while mask.startswith("(") and mask.endswith(")"):
+                            mask = mask[1:-1].strip()
+                        if parse_int_literal(mask) == 0:
+                            out.append(_warn("HD-W307", line, "SIF_RX_PCK_PATTERNS",
+                                f"SIF_RX_PCK_PATTERNS[{idx}] is zero while static mode is "
+                                "enabled; this interface can only bypass."))
     return out
 
 

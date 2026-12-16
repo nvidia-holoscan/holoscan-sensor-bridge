@@ -256,7 +256,6 @@ doca_error_t DocaQp::create(struct doca_verbs_context* verbs_ctx, const size_t f
     size_t dbr_umem_align_sz;
     struct doca_verbs_qp_init_attr* qp_init_attr = nullptr;
     doca_error_t result;
-    cudaError_t result_cuda;
     uint32_t external_umem_size;
 
     result = doca_verbs_qp_init_attr_create(&qp_init_attr);

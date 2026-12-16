@@ -319,7 +319,7 @@ holoscan::expected<void, holoscan::Error> SubFrameCombinerOp::compute_impl(holos
             }());
             frame_memory_size_ = frame_bytes;
         }
-        pending_shape_ = { static_cast<int64_t>(height_), width, components };
+        pending_shape_ = { { static_cast<int64_t>(height_), width, components } };
         pending_dtype_ = dtype;
         row_bytes_ = band_row_bytes;
         pending_output_metadata_ = hololink::operators::forward_metadata(in_frame);

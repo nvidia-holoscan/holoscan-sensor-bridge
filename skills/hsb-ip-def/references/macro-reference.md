@@ -2,7 +2,7 @@
 
 **Known-revision reference.** Where this file conflicts with the public documentation, follow this file. Conflicts are noted inline.
 
-If live HSB IP source is available, use it as the authority for the checked-out design. This file documents known rev `16'h2604` and backward-compatible rev `16'h2603`; live `HOLOLINK_top.sv` wins for newer or locally modified IP.
+If live HSB IP source is available, use it as the authority for the checked-out design. This file documents HSB IP rev `16'h2609`, whose backward-compatibility revision is `16'h2603`; live `HOLOLINK_top.sv` wins for newer or locally modified IP.
 
 ## Public-doc baseline
 
@@ -30,10 +30,10 @@ Both roots contain identical subdirectories (`top/`, `lib_axis/`, `packetizer/`,
 
 | Constant | Value | Site |
 |---|---|---|
-| `HOLOLINK_REV` (current) | `16'h2604` | `top/HOLOLINK_top.sv:151` |
-| `HOLOLINK_BACKWARD_COMPAT_REV` | `16'h2603` | `top/HOLOLINK_top.sv:152` |
+| `HOLOLINK_REV` (current) | `16'h2609` | `top/HOLOLINK_top.sv:154` |
+| `HOLOLINK_BACKWARD_COMPAT_REV` | `16'h2603` | `top/HOLOLINK_top.sv:155` |
 
-This file is written against `16'h2604`. It is backward-compatible with `16'h2603` (the public release rev).
+This file is written against HSB IP rev `16'h2609`. Its RTL reports `16'h2603` as the backward-compatibility revision. Live source remains authoritative for other revisions.
 
 For an unknown or newer live revision, read `top/HOLOLINK_top.sv` before making source-sensitive claims. If the live source changes consumed macros, conditional port gates, or macro-to-RTL behavior, trust the live source and flag that this reference may need an update.
 
@@ -269,12 +269,12 @@ Per-RX-interface AXI-Stream tdata width, in bits.
 
 ## `SIF_RX_DATA_GEN`
 
-Compile-time toggle for the **per-port test-pattern injection capability**. When defined, the IP instantiates a `data_gen` module per Sensor RX interface, each with its own APB register interface. The data_gen has an internal `data_gen_ena` register (defaults to `0` at reset) that the host software writes via APB at runtime to enable test injection per port. When enabled on a port, that port's input mux selects the generator output instead of `i_sif_axis_*`, and the IP asserts back-pressure to the external sensor (`o_sif_axis_tready[i] = 0`). When the register is `0` (the reset state), external sensor data flows. When the macro is **undefined**, the data_gen modules are not instantiated, the mux select is tied to 0, and only external sensor data ever flows.
+Compile-time toggle for the **per-port test-pattern injection capability**. When defined, the IP instantiates a `data_gen` module per Sensor RX interface, each with its own APB register interface. The data_gen has an internal `data_gen_ena` register whose initial value is `0`; host software writes it via APB at runtime to enable test injection per port. When enabled on a port, that port's input mux selects the generator output instead of `i_sif_axis_*`, and the IP asserts back-pressure to the external sensor (`o_sif_axis_tready[i] = 0`). When the register is `0`, external sensor data flows. When the macro is **undefined**, the data_gen modules are not instantiated, the mux select is tied to 0, and only external sensor data ever flows.
 
 | | |
 |---|---|
 | Kind | `\`define` toggle |
-| Behavior when defined | data_gen modules instantiated per RX port. Real sensor data flows by default (`data_gen_ena = 0` at reset). Host enables injection per port at runtime via APB writes. |
+| Behavior when defined | data_gen modules instantiated per RX port. Real sensor data flows initially (`data_gen_ena = 0`). Host enables injection per port at runtime via APB writes. |
 | Behavior when undefined | No data_gen modules instantiated (saves logic + embedded RAM). Real sensor data always flows. No runtime test-injection capability. |
 | RTL sites — instantiation | `top/HOLOLINK_top.sv:1276` (`\`ifdef SIF_RX_DATA_GEN`); `top/HOLOLINK_top.sv:1280-1306` (per-port `data_gen` generate block); `data_gen/data_gen.sv:272` (`o_data_gen_axis_mux = data_gen_ena` — the runtime mux select) |
 | RTL sites — fallback | `top/HOLOLINK_top.sv:1308-1326` (`\`else` branch ties data_gen outputs and mux to 0) |
@@ -283,19 +283,35 @@ Compile-time toggle for the **per-port test-pattern injection capability**. When
 
 ## `SIF_RX_PACKETIZER_EN[]`
 
-Per-RX-interface packetizer enable flag.
+Per-RX-interface packetizer implementation mode.
 
 | | |
 |---|---|
 | Kind | `localparam integer` array, sized `[SENSOR_RX_IF_INST-1:0]` |
-| Allowed values | `0` or `1` per element |
-| Default expression | `'{default:'1}` (all enabled) |
+| Allowed values | `0` (bypass), `1` (programmable), or `2` (static/fixed-pattern) per element |
+| Default expression | Generic generation uses `0`; mode `1` is reserved for explicit programmable or legacy requirements |
 | Effect when `0` for interface `i` | The four "do not change" parameters (`SIF_RX_VP_COUNT[i]`, `SIF_RX_SORT_RESOLUTION[i]`, `SIF_RX_VP_SIZE[i]`, `SIF_RX_NUM_CYCLES[i]`) become don't-cares. The packetizer is bypassed; `top/HOLOLINK_top.sv:1357-1362` substitutes fallback constants `(SORT_RESOLUTION=2, VP_COUNT=1, VP_SIZE=32, NUM_CYCLES=1)`. |
-| RTL sites | `top/HOLOLINK_top.sv:1243,1300,1342,1356-1362,1382,1414` |
+| Effect when `1` | Synthesizes the programmable packetizer and pattern RAM. Runtime APB/ECB programming supplies the pattern. |
+| Effect when `2` | Synthesizes `packetizer_static`. Pattern maps come from `packetizer_pkg`; `SIF_RX_PCK_PATTERNS[i]` prunes the generated catalog for this interface. Runtime software selects a retained pattern ID through `pack_scratch[5:0]`. |
+| RTL sites | Verify against the live static-capable source. `packetizer/packetizer_top.sv` branches on `PACKETIZER_ENABLE == 2` for static mode and on nonzero mode for programmable mode. |
+
+## `SIF_RX_PCK_PATTERNS`
+
+Compile-time assignment-pattern macro that narrows the static packetizer catalog per Sensor RX interface.
+
+```systemverilog
+`define SIF_RX_PCK_PATTERNS '{default:(PKT_CSI2_RAW10 | PKT_CSI2_RAW12)}
+```
+
+Each `PKT_*` symbol is a one-hot mask generated in `packetizer_pkg.sv`. OR the patterns an interface must support. Pattern ID `0` is always bypass and is not included in the mask. A zero mask with mode `2` synthesizes no selectable static transform, so traffic can only bypass. `HOLOLINK_top` imports `packetizer_pkg`; do not add a package import to `HOLOLINK_def.svh`.
+
+The macro may be omitted: static-capable RTL then compiles every generated catalog pattern. The def generator emits an explicit mask to avoid unintentionally synthesizing unused patterns.
+
+The supplied catalog defines `PKT_CSI2_RAW10` and `PKT_CSI2_RAW12`, supporting input widths 8, 16, 32, and 64. Treat live `packetizer_pkg.sv` as authoritative because generated catalog names and supported widths can change.
 
 ## `SIF_RX_VP_COUNT[]`, `SIF_RX_SORT_RESOLUTION[]`, `SIF_RX_VP_SIZE[]`, `SIF_RX_NUM_CYCLES[]`
 
-Packetizer internal parameters. **Do not change** per HSB documentation. Required when any element of `SIF_RX_PACKETIZER_EN[]` is `1`; the corresponding element is a don't-care when its `EN[i]` is `0`.
+Packetizer internal parameters. Required when any element of `SIF_RX_PACKETIZER_EN[]` is nonzero so the top-level parameter block remains complete. In programmable mode (`1`) they size the programmable datapath. Static mode (`2`) derives sorter resolution, VP size, and cycle depth from the generated catalog; keep valid placeholder values for fields ignored by the static datapath. `SIF_RX_VP_COUNT` still determines the number of virtual-port outputs.
 
 | Macro | Kind | Example values | Effect |
 |---|---|---|---|
@@ -303,7 +319,7 @@ Packetizer internal parameters. **Do not change** per HSB documentation. Require
 | `SIF_RX_SORT_RESOLUTION[]` | `localparam integer` array | `2`, `16`, `32`, `DATAPATH_WIDTH` | Packetizer sort resolution |
 | `SIF_RX_VP_SIZE[]` | `localparam integer` array | `64`, `128`, `256`, `DATAPATH_WIDTH` | Bytes per virtual port |
 | `SIF_RX_NUM_CYCLES[]` | `localparam integer` array | `1`, `3` | Cycle count |
-| RTL sites (all four) | | | `top/HOLOLINK_top.sv:1356-1362` (consumed via ternary on `SIF_RX_PACKETIZER_EN[i]`) |
+| RTL sites (all four) | | | `top/HOLOLINK_top.sv:1465-1471` (consumed via ternary on `SIF_RX_PACKETIZER_EN[i]`) |
 
 The validator does not enforce specific values for these; it only enforces presence (when packetizers are enabled) and array length consistency.
 
@@ -471,7 +487,7 @@ Number of bidirectional GPIO bits.
 
 ## `GPIO_RESET_VALUE`
 
-Reset value of GPIO output bits.
+Reset value of the GPIO direction/tristate-control bits. In the verified RTL, `GPIO_RESET_VALUE` initializes `o_gpio_dir`: `0` permits the wrapper to drive `o_gpio`, while `1` selects input/high-impedance. It does not set the initial `o_gpio` data value; those output-value registers reset low.
 
 | | |
 |---|---|
@@ -558,7 +574,7 @@ The boot-time register write sequence. The IP loops over the entries on rising e
 
 ```systemverilog
 HOLOLINK_top #(
-  .BUILD_REV(48'h2604_DEAD_BEEF)
+  .BUILD_REV(48'h2609_DEAD_BEEF)
 ) u_hololink (
   ...
 );

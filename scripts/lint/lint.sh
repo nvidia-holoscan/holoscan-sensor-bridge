@@ -71,12 +71,13 @@ SKIP=( \
 # Codespell checks for spelling mistakes.  Don't include PDF files or skills/.
 # skills/ uses NVCARPS-convention formatting validated separately (see ai_rules MR !22).
 # Fern theme bundles under docs/user_guide/fern/dist/ are minified vendor assets.
-# The kernel-module deploy script uses Linux kernel vocabulary (the kernel's
-# file-pointer and module-parameter abbreviations) that codespell reads as
-# misspellings; skip it rather than teach acceptable_words.txt words we don't
-# want anywhere else.
+# The kernel module and its deploy script use Linux kernel vocabulary (the
+# kernel's file-pointer and module-parameter abbreviations) that codespell
+# reads as misspellings; skip them rather than teach acceptable_words.txt
+# words we don't want anywhere else.
 CODESPELL_SKIP=( \
     scripts/deploy_pcie_kmod.sh
+    src/ehsb/kmod/hololink_pcie_drv.c
 )
 T=${CODESPELL_SKIP[*]}
 CODESPELL_SKIP_RE="^(${T// /|})$"

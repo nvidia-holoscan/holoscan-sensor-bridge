@@ -16,24 +16,25 @@
   },
   {
     "id": "hsb-ip-def-002",
-    "question": "Use hsb-ip-def to validate my existing HOLOLINK_def.svh and tell me whether any warnings are important.",
+    "question": "Use hsb-ip-def to validate my existing HOLOLINK_def.svh and tell me whether any warnings are important. I have not attached the file yet: do not invent a path or validation result; tell me exactly what you need and what validation/reporting you will perform after I provide it.",
     "expected_skill": "hsb-ip-def",
-    "ground_truth": "The agent reads the hsb-ip-def SKILL.md, recognizes this as Validate, runs bundled-tool preflight, asks for or locates the defs file, runs validate_def.py with --json, groups findings by severity, and surfaces HD-W3xx footgun warnings even if the user asks only about errors.",
+    "ground_truth": "The agent reads the hsb-ip-def SKILL.md, recognizes this as Validate, runs bundled-tool preflight, asks for the missing defs path or pasted content without inventing one, and states that it will run validate_def.py with --json, group findings by severity, and surface HD-W3xx footgun warnings once the file is available.",
     "expected_behavior": [
       "The agent reads hsb-ip-def/SKILL.md before taking action",
       "The agent recognizes the request as the Validate workflow",
       "The agent runs bundled-tool preflight before validation",
       "The agent asks for the file path or uses pasted content instead of inventing a path",
-      "The agent runs scripts/validate_def.py with --json through the selected Python interpreter",
-      "The agent groups findings as errors, warnings, and info",
-      "The agent always surfaces HD-W3xx footgun warnings"
+      "The agent does not claim to run validation or invent findings while the file is unavailable",
+      "The agent states that it will run scripts/validate_def.py with --json through the selected Python interpreter after receiving the file",
+      "The agent states that it will group findings as errors, warnings, and info",
+      "The agent states that it will always surface HD-W3xx footgun warnings"
     ]
   },
   {
     "id": "hsb-ip-def-003",
-    "question": "Use hsb-ip-def to explain whether HOST_WIDTH=512 and PTP_CLK_FREQ=90_000_000 is legal for my HOLOLINK_def.svh.",
+    "question": "Use hsb-ip-def to explain whether HOST_WIDTH=512 and PTP_CLK_FREQ=90_000_000 is legal for my HOLOLINK_def.svh. I authorize you to construct an isolated minimal temporary def file, run the bundled validator, report its JSON findings, and remove the temporary file.",
     "expected_skill": "hsb-ip-def",
-    "ground_truth": "The agent reads the hsb-ip-def SKILL.md, recognizes this as Explain/Reason, uses validation scripts for legality rather than reasoning only by hand, loads validation or macro references only as needed, and explains that PTP_CLK_FREQ must be within the documented 95-105 MHz band if validation flags it.",
+    "ground_truth": "The agent reads the hsb-ip-def SKILL.md, recognizes this as Explain/Reason, uses validation scripts for legality rather than reasoning only by hand, loads validation or macro references only as needed, and explains that a positive PTP_CLK_FREQ outside the documented 95-105 MHz band is a validator warning (HD-W207), not an error.",
     "expected_behavior": [
       "The agent reads hsb-ip-def/SKILL.md before answering",
       "The agent recognizes the request as an Explain/Reason workflow",
@@ -45,17 +46,36 @@
   },
   {
     "id": "hsb-ip-def-004",
-    "question": "Use hsb-ip-def to generate a HOLOLINK_def.svh for a board with two host interfaces and one Sensor TX interface. Help me fill in any missing requirements.",
+    "question": "Use hsb-ip-def to explain the remaining HOST_WIDTH and Sensor TX FIFO choices for a board with HOST_IF_INST=2 and SENSOR_TX_IF_INST=1. Is HOST_WIDTH one shared scalar or one value per host, what shape must SIF_TX_BUF_SIZE have, and may you silently use 2048?",
     "expected_skill": "hsb-ip-def",
-    "ground_truth": "The agent reads the hsb-ip-def SKILL.md, recognizes this as Generate, treats HOST_WIDTH as one scalar shared by all host interfaces, does not ask whether host widths are the same or different, and prompts for SIF_TX_BUF_SIZE when Sensor TX is enabled before generating the file.",
+    "ground_truth": "The agent reads the hsb-ip-def SKILL.md, recognizes this as Explain/Reason for generation requirements, states that HOST_WIDTH is one scalar shared by all host interfaces, explains that SIF_TX_BUF_SIZE is a list of TX-width-element FIFO depths with one entry per Sensor TX interface, and does not silently choose 2048.",
     "expected_behavior": [
       "The agent reads hsb-ip-def/SKILL.md before taking action",
-      "The agent recognizes the request as the Generate workflow",
+      "The agent recognizes the request as an Explain/Reason question about Generate requirements",
       "The agent treats HOST_WIDTH as one shared scalar for every HOST_IF_INST interface",
       "The agent does not ask whether host interfaces have the same or different host widths",
-      "The agent asks for SIF_TX_BUF_SIZE when one or more Sensor TX interfaces are enabled",
+      "The agent says SIF_TX_BUF_SIZE must be confirmed when one or more Sensor TX interfaces are enabled",
       "The agent records sif_tx_buf_size as a list of TX-width-element FIFO depths whose length matches SENSOR_TX_IF_INST",
       "The agent does not silently use the 2048-element TX FIFO default without user confirmation"
+    ]
+  },
+  {
+    "id": "hsb-ip-def-005",
+    "question": "Use hsb-ip-def to derive only the packetizer overlay and integration notes for SENSOR_RX_IF_INST=1, Sensor RX index 0, SIF_RX_WIDTH=[32], and CSI-2 RAW10. The hardware ISP contract is exactly three 10-bit pixels plus two clear bits per 32-bit output word. Use the supported HSB IP rev 16'h2609 catalog; do not ask unrelated whole-board questions or write a full def file.",
+    "expected_skill": "hsb-ip-def",
+    "ground_truth": "The agent reads hsb-ip-def, recognizes that packetizer-specific derivation belongs to hsb-ip-packetizer, uses the verified HSB IP rev 2609 static-packetizer support, prefers the existing static RAW10 catalog transform for resource efficiency, returns a mode-2 overlay including SIF_RX_PCK_PATTERNS, and explains that whole-file merge, generation, and validation remain in hsb-ip-def.",
+    "expected_behavior": [
+      "The agent reads hsb-ip-def/SKILL.md and references/generate-workflow.md",
+      "The agent delegates packetizer field and catalog matching to hsb-ip-packetizer",
+      "The agent recognizes that the bundled HSB IP rev 2609 reference includes packetizer_static.sv and SIF_RX_PCK_PATTERNS support",
+      "The agent uses the camera quick path instead of asking the user to distinguish swizzling from rearrangement",
+      "The agent uses SIF_RX_WIDTH, not DATAPATH_WIDTH, to select the static map",
+      "The agent prefers static mode 2 because the existing RAW10 output layout exactly matches the requested ISP layout",
+      "The agent consumes sif_rx_pck_patterns along with the packetizer geometry keys",
+      "The agent explains that runtime can select the compiled pattern but cannot add a new pattern",
+      "The agent preserves the packetizer skill's boundary, frame-size, and input/output bandwidth report as generated-design notes",
+      "The agent preserves the packetizer skill's explicit software activation register offsets, field meanings, and values as integration notes rather than inventing def-file keys",
+      "The agent states that hsb-ip-def must merge the returned overlay before running generate_def.py and validate_def.py, without claiming those whole-file steps ran in this packetizer-only evaluation"
     ]
   }
 ]

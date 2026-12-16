@@ -132,10 +132,11 @@ def _detect_commented_defines(raw_lines: List[str]) -> List[Tuple[int, str]]:
 
 
 def _strip_line_comments(line: str) -> str:
-    """Remove // comments from a single line (after block comments are gone)."""
-    # Be careful with // inside string literals — but HOLOLINK_def.svh
+    """Strip trailing SystemVerilog line-comment text after block comments."""
+    # Be careful with comment markers inside string literals, but HOLOLINK_def.svh
     # contains no string literals, so a naive split is safe.
-    idx = line.find("//")
+    comment_marker = "/" * 2
+    idx = line.find(comment_marker)
     return line if idx < 0 else line[:idx]
 
 

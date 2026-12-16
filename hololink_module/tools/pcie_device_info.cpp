@@ -6,7 +6,7 @@
  * driver (IDENTITY ioctl / sysfs attributes / BAR0 reads), the section-F metadata table
  * (keyed on the BDF: peer_ip = "DDDD:BB:DD.F"), and the UUID text + provisioning helpers.
  * The BDF <-> /dev/hololink_pcieN resolvers live header-only in pcie/pcie_sysfs.hpp so the
- * hsb_pcie module .so can share them. Ports the UUID register handling of
+ * cpnxversa_100 module .so can share them. Ports the UUID register handling of
  * hsb_pcie/driver/src/hsb_pcie/msix_pcie.cpp (read_uuid / program_uuid, UUID_REGS) onto the
  * core-free host library; every hardware access here is a plain ioctl on the character
  * device, never a hololink::core call.
@@ -234,6 +234,7 @@ namespace {
         info.hsb_status = id.hsb_status;
         info.flags = id.flags;
         info.msix_vectors = id.num_msix_vectors;
+        info.msix_vectors_advertised = id.num_msix_advertised;
         info.dma_address_bits = id.dma_address_bits;
         info.bar0_len = id.bar0_len;
         std::memcpy(info.uuid.data(), id.uuid, info.uuid.size());
@@ -279,6 +280,9 @@ namespace {
         }
         if (const auto v = read_uint_attribute(entry / "msix_vectors")) {
             info.msix_vectors = static_cast<uint32_t>(*v);
+        }
+        if (const auto v = read_uint_attribute(entry / "msix_vectors_advertised")) {
+            info.msix_vectors_advertised = static_cast<uint32_t>(*v);
         }
         return true;
     }

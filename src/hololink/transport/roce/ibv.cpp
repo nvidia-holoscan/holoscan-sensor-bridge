@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: Copyright (c) 2023-2024 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ * SPDX-FileCopyrightText: Copyright (c) 2023-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  * SPDX-License-Identifier: Apache-2.0
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
@@ -274,7 +274,7 @@ namespace {
 
     int get_hif_mtu(const std::string& host_if_name)
     {
-        struct ifreq ifr = { 0 };
+        struct ifreq ifr = {};
         int sockfd = socket(AF_INET, SOCK_DGRAM, 0);
         if (sockfd < 0)
             return -1;

@@ -493,7 +493,7 @@ holoscan::expected<void, holoscan::Error> CsiToBayerOp::compute_impl(holoscan::E
     }
 
     static constexpr DLDataType kUInt16 { static_cast<uint8_t>(kDLUInt), 16, 1 };
-    const std::array<int64_t, 3> shape_arr { int64_t(cur_pixel_height), int64_t(pixel_width_), 1 };
+    const std::array<int64_t, 3> shape_arr { { int64_t(cur_pixel_height), int64_t(pixel_width_), 1 } };
     auto loan = output_tensor.allocate_tensor(
         holoscan::TensorLoanRequest { .shape = shape_arr, .dtype = kUInt16 });
     if (!loan) {

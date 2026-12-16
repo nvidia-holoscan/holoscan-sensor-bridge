@@ -14,6 +14,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -23,6 +24,7 @@
 #include <thread>
 #include <tuple>
 #include <utility>
+#include <vector>
 
 #include <cuda.h>
 
@@ -100,7 +102,14 @@ struct RunResult {
     bool compiled = false;
     holoscan::RunTermination termination = holoscan::RunTermination::kFailed;
     std::string diagnostics; // every diagnostic of the run, formatted
+    std::vector<std::string> error_messages;
 };
+
+bool has_error_message(const RunResult& result, const std::string& message)
+{
+    return std::any_of(result.error_messages.begin(), result.error_messages.end(),
+        [&message](const std::string& error) { return error.find(message) != std::string::npos; });
+}
 
 // Declares the transceiver as "rx" with a sink on its tensor output (as an app's graph has),
 // compiles the graph and, when \p run, runs it until it ends by itself or 10 s pass.
@@ -137,6 +146,12 @@ RunResult run_transceiver(std::shared_ptr<hololink::DataChannel> channel,
     for (const auto& diagnostic : session.diagnostics()) {
         result.diagnostics += holoscan::format_diagnostic(diagnostic, plan.graph());
         result.diagnostics += '\n';
+        if (diagnostic.detail) {
+            result.error_messages.push_back(diagnostic.detail->error.message);
+            for (const auto& cause : diagnostic.detail->causes) {
+                result.error_messages.push_back(cause.message);
+            }
+        }
     }
     return result;
 }
@@ -148,7 +163,7 @@ void expect_start_failure(std::shared_ptr<hololink::DataChannel> channel,
     const RunResult result = run_transceiver(std::move(channel), params);
     ASSERT_TRUE(result.compiled);
     EXPECT_EQ(result.termination, holoscan::RunTermination::kFailed);
-    EXPECT_NE(result.diagnostics.find(message), std::string::npos) << result.diagnostics;
+    EXPECT_TRUE(has_error_message(result, message)) << result.diagnostics;
 }
 
 class CpuRoceTransceiverOpTest : public ::testing::Test {
@@ -303,11 +318,11 @@ TEST_F(CpuRoceTransceiverOpTest, GpuRingFailsAtTheAllocationOrTheNic)
     const RunResult result = run_transceiver(unconnected_channel(), params);
     ASSERT_TRUE(result.compiled);
     EXPECT_EQ(result.termination, holoscan::RunTermination::kFailed);
-    const bool fell_back = result.diagnostics.find("fell back to pinned host memory") != std::string::npos;
+    const bool fell_back = has_error_message(result, "fell back to pinned host memory");
     if (integrated) {
         EXPECT_TRUE(fell_back) << result.diagnostics;
     } else {
-        EXPECT_TRUE(fell_back || result.diagnostics.find(kNoIbvDevice) != std::string::npos)
+        EXPECT_TRUE(fell_back || has_error_message(result, kNoIbvDevice))
             << result.diagnostics;
     }
 }

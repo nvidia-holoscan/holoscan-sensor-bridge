@@ -6,10 +6,16 @@
 Usage:
   validate_def.py <path/to/HOLOLINK_def.svh> [--json|--text] [--ip-source <path>]
 
-Output (default --json):
+Arguments:
+  path                 HOLOLINK_def.svh to validate
+  --json | --text      output format (default --json)
+  --ip-source <path>   live HSB IP source root for revision-aware checks
+
+Output:
+  Findings on stdout as JSON (default) or text. The JSON shape is:
   {"errors": [...], "warnings": [...], "info": [...],
    "inferred_archetype": "<slug|null>",
-   "ip_version_target": "16'h2604"}
+   "ip_version_target": "16'h2609"}
 
 Exit codes:
   0  no errors (warnings/info OK)
@@ -39,7 +45,7 @@ from lib.parser import parse_file  # noqa: E402
 from lib.rules import run_all_rules, archetype_classify  # noqa: E402
 
 
-IP_VERSION_TARGET = "16'h2604"
+IP_VERSION_TARGET = "16'h2609"
 
 
 def main(argv=None) -> int:

@@ -187,7 +187,7 @@ public:
             return holoscan::make_unexpected(holoscan::Error {
                 holoscan::ErrorCode::kInvalidArgument, "expected a single-channel tensor" });
         // MONO16 is published as {H, W}; the [H, W, 1] input is the same packed bytes.
-        const std::array<int64_t, 2> out_shape { shape[0], shape[1] };
+        const std::array<int64_t, 2> out_shape { { shape[0], shape[1] } };
         const std::size_t nbytes = static_cast<std::size_t>(shape[0])
             * static_cast<std::size_t>(shape[1]) * static_cast<std::size_t>(shape[2])
             * sizeof(uint16_t);

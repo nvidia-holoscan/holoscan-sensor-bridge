@@ -70,6 +70,17 @@ def _safe_extract(zip_ref, dest="."):
     zip_ref.extractall(dest)
 
 
+def _zipname_from_url(url):
+    # The archive is saved in the current directory under the last URL path
+    # component. Remove any query or fragment, and keep only a plain file name,
+    # so that a crafted URL cannot write outside the current directory.
+    name = url.split("?")[0].split("#")[0].split("/")[-1]
+    name = os.path.basename(name)
+    if not name or name.startswith("."):
+        raise ValueError(f"Invalid archive filename derived from URL: {url!r}")
+    return name
+
+
 def download_extract(current_file_cfg):
     current_url = current_file_cfg.get("url", None)
     filename = current_file_cfg.get("filename", None)
@@ -79,8 +90,8 @@ def download_extract(current_file_cfg):
         import requests  # only for downloading: --help runs without it
 
         r = requests.get(current_url, timeout=300)
-        # parse URL to get last set of / before zip
-        zipname = current_url.split("/")[-1]
+        r.raise_for_status()
+        zipname = _zipname_from_url(current_url)
         with open(zipname, "wb") as f:
             f.write(r.content)
         with zipfile.ZipFile(zipname) as zip_ref:
@@ -142,8 +153,7 @@ def _spi_flash(spi_con_addr, hololink, cfg_file, channel_metadata):
         filename = current_file_cfg.get("filename", None)
         current_url = current_file_cfg.get("url", None)
         if current_url:
-            zipname = current_url.split("/")[-1]
-            archive_filename = zipname
+            archive_filename = _zipname_from_url(current_url)
         else:
             archive_filename = None
         spi_filename = filename

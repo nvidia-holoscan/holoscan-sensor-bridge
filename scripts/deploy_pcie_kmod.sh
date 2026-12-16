@@ -1,20 +1,24 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
 # deploy_pcie_kmod.sh -- install the hololink_pcie kernel driver so it loads now and at boot,
 # locally or on a remote target.
 #
-#   deploy_pcie_kmod.sh [--path DIR] [--ptp[=CLK_HZ]] [--dry-run]
-#   deploy_pcie_kmod.sh [--path DIR] [--ptp[=CLK_HZ]] [--dry-run] user@host:path
+#   deploy_pcie_kmod.sh [--path DIR] [--ptp[=CLK_HZ] | --no-ptp] [--dry-run]
+#   deploy_pcie_kmod.sh [--path DIR] [--ptp[=CLK_HZ] | --no-ptp] [--dry-run] user@host:path
 #
 #   --path DIR      directory holding hololink_pcie_drv.ko (default: the current directory)
-#   --ptp[=CLK_HZ]  enable the endpoint's PTP clock: load with bootp_ptp=1 (the bootp
-#                   announcement carries a PTP snapshot) and ptp_clock=1 (a /dev/ptpN hardware
-#                   clock for phc2sys), with ptp_clk_hz=CLK_HZ (default 125000000, the
-#                   CertusPro-NX Versa's host/PTP clock), and
-#                   persist the same parameters for the boot-time load in
-#                   /etc/modprobe.d/hololink_pcie_drv.conf. Without --ptp that file is removed,
-#                   so a plain deploy turns PTP back off. Only for bitfiles that implement the
-#                   bar_ptp block: on one that stubs BAR0 0x100..0x1FF a read there can stall
-#                   the interconnect (the driver defaults both parameters off for that reason).
+#   --ptp[=CLK_HZ]  also carry a snapshot of the endpoint's PTP clock in each bootp
+#                   announcement: load with bootp_ptp=1 ptp_clock=1 ptp_clk_hz=CLK_HZ (default
+#                   125000000, the CertusPro-NX Versa's host/PTP clock). The PTP hardware
+#                   clock itself (/dev/ptpN, for reading the endpoint's time and for phc2sys)
+#                   is the driver's default and needs no flag.
+#   --no-ptp        leave the endpoint's PTP block alone: load with ptp_clock=0. For bitfiles
+#                   that stub BAR0 0x100..0x1FF, where a read can stall the interconnect.
+#                   Either flag is persisted for the boot-time load in
+#                   /etc/modprobe.d/hololink_pcie_drv.conf; without both, that file is removed
+#                   and the driver's defaults apply (ptp_clock=1, bootp_ptp=0).
 #   --dry-run       print the privileged commands instead of running them (local mode)
 #
 # Without a positional argument (local mode), on this machine:
@@ -28,8 +32,10 @@
 #      copy already there), run depmod, and write /etc/modules-load.d/hololink_pcie_drv.conf
 #      so it loads at boot;
 #   3. make /dev/hololink_pcie* usable without root: create the `hololink` group, install
-#      /etc/udev/rules.d/99-hololink-pcie.rules (MODE 0660, GROUP hololink), reload udev,
-#      and add the invoking user ($SUDO_USER) to the group. A membership added here applies
+#      /etc/udev/rules.d/99-hololink-pcie.rules (MODE 0660, GROUP hololink; a second rule in
+#      the file hands the PTP hardware clock the driver registers, /dev/ptpN, to the same
+#      group as MODE 0664, so any process can read the endpoint's time), reload udev, and
+#      add the invoking user ($SUDO_USER) to the group. A membership added here applies
 #      to new logins only (or `newgrp hololink` in an existing shell); the script says so;
 #   4. rmmod the loaded hololink_pcie_drv (naming any process holding /dev/hololink_pcie*
 #      instead of failing obscurely) and insmod DIR/hololink_pcie_drv.ko;
@@ -40,7 +46,8 @@
 #      every module carries; srcversion is only a fallback, since the kernel emits it only
 #      with CONFIG_MODULE_SRCVERSION_ALL or a MODULE_VERSION() in the driver (the Tegra
 #      6.8 kernels have neither). File-vs-installed identity is a sha256; the device nodes
-#      must read crw-rw---- root hololink.
+#      must read crw-rw---- root hololink and each endpoint's /dev/ptpN crw-rw-r-- root
+#      hololink (a PHC node udev missed gets that owner and mode applied directly).
 #
 # With user@host:path (remote mode): scp this script and DIR/hololink_pcie_drv.ko to that
 # directory on the target, then run the script there in local mode over ssh -t:
@@ -52,7 +59,7 @@
 #
 #   ssh -t nvidia@<target> "~/pcie-kmod/deploy_pcie_kmod.sh --path ~/pcie-kmod"
 #
-# --ptp is forwarded to the remote run verbatim.
+# --ptp / --no-ptp are forwarded to the remote run verbatim.
 # The remote run uses sudo itself for the privileged steps (hence -t: it may prompt).
 # When it succeeds, the two staged files are removed from the target again (the installed
 # copy under /lib/modules stays); when it fails, they are left in place and their location
@@ -62,18 +69,22 @@ set -euo pipefail
 
 MOD=hololink_pcie_drv
 KO_NAME="$MOD.ko"
-# Device-node access: the group the udev rule hands /dev/hololink_pcie* to.
+# Device-node access: the group the udev rules hand /dev/hololink_pcie* and the endpoint's PTP
+# hardware clock to. The PHC is matched through its parent PCI function's driver (the
+# pci_driver name, "hololink_pcie") and is world-readable: reading a clock is harmless and
+# lets any process read the endpoint's time, while stepping and steering stay with the group.
 GROUP=hololink
 UDEV_RULE=/etc/udev/rules.d/99-hololink-pcie.rules
-UDEV_RULE_LINE='KERNEL=="hololink_pcie[0-9]*", MODE="0660", GROUP="hololink"'
+UDEV_RULE_LINES='KERNEL=="hololink_pcie[0-9]*", MODE="0660", GROUP="hololink"
+SUBSYSTEM=="ptp", DRIVERS=="hololink_pcie", MODE="0664", GROUP="hololink"'
 DIR="$PWD"
 DRY_RUN=0
 REMOTE=""
-PTP=0
+PTP=""   # "" = the driver's defaults, 1 = --ptp, 0 = --no-ptp
 PTP_CLK_HZ=125000000
 PTP_ARG=""
 
-usage() { sed -n '2,42p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { awk 'NR >= 2 && /^# With user@host/ { exit } NR >= 2 { print }' "$0" | sed 's/^# \{0,1\}//'; }
 die() { echo "FAIL: $*" >&2; exit 1; }
 step() { printf '\n== %s\n' "$*"; }
 
@@ -95,6 +106,7 @@ while [ $# -gt 0 ]; do
             PTP_ARG="--ptp=$PTP_CLK_HZ"
             shift
             ;;
+        --no-ptp) PTP=0; PTP_ARG="--no-ptp"; shift ;;
         --dry-run | -n) DRY_RUN=1; shift ;;
         -h | --help) usage; exit 0 ;;
         -*) die "unknown option: $1 (see --help)" ;;
@@ -379,11 +391,13 @@ INSTALLED="$MODDIR/updates/$KO_NAME"
 LOAD_CONF="/etc/modules-load.d/$MOD.conf"
 OPTIONS_CONF="/etc/modprobe.d/$MOD.conf"
 # Module parameters for this deployment, as one string: insmod gets them on its command line,
-# the boot-time modprobe from OPTIONS_CONF.
+# the boot-time modprobe from OPTIONS_CONF. Empty means the driver's defaults (ptp_clock=1,
+# bootp_ptp=0).
 PTP_PARAMS=""
-if [ "$PTP" = 1 ]; then
-    PTP_PARAMS="bootp_ptp=1 ptp_clock=1 ptp_clk_hz=$PTP_CLK_HZ"
-fi
+case "$PTP" in
+    1) PTP_PARAMS="bootp_ptp=1 ptp_clock=1 ptp_clk_hz=$PTP_CLK_HZ" ;;
+    0) PTP_PARAMS="ptp_clock=0" ;;
+esac
 
 step "1. Check $KO was built for this kernel ($KERNEL)"
 VERMAGIC=$(modinfo -F vermagic "$KO" | awk '{print $1}')
@@ -404,14 +418,15 @@ elif [ -z "$SRCVERSION" ]; then
     echo "  (no srcversion: this kernel lacks CONFIG_MODULE_SRCVERSION_ALL and the driver has no MODULE_VERSION; build-id is used instead)"
 fi
 check_host1x_crcs "$KO"
-if [ "$PTP" = 1 ]; then
+if [ -n "$PTP_PARAMS" ]; then
     # A .ko built before the PTP parameters existed would make insmod fail with the opaque
     # "Unknown parameter"; say what is missing instead.
-    for param in bootp_ptp ptp_clock ptp_clk_hz; do
+    for kv in $PTP_PARAMS; do
+        param=${kv%%=*}
         modinfo -F parm "$KO" 2>/dev/null | grep -q "^$param:" \
-            || die "--ptp needs a driver with the '$param' parameter; $KO has none (rebuild from a tree that has it)"
+            || die "$PTP_ARG needs a driver with the '$param' parameter; $KO has none (rebuild from a tree that has it)"
     done
-    echo "  PTP requested: $PTP_PARAMS"
+    echo "  PTP parameters: $PTP_PARAMS"
 fi
 if command -v mokutil >/dev/null 2>&1 && mokutil --sb-state 2>/dev/null | grep -q enabled; then
     if ! modinfo -F sig_id "$KO" 2>/dev/null | grep -q .; then
@@ -436,24 +451,24 @@ else
         || die "modprobe resolves $MOD to '${RESOLVED:-nothing}', not $INSTALLED; the next boot would load a different copy"
     echo "  $LOAD_CONF -> $MOD -> $INSTALLED"
 fi
-# The boot-time load's parameters: written with --ptp, removed without, so the persistent
-# state always mirrors this deployment.
-if [ "$PTP" = 1 ]; then
+# The boot-time load's parameters: written with --ptp / --no-ptp, removed without, so the
+# persistent state always mirrors this deployment (the driver's defaults otherwise).
+if [ -n "$PTP_PARAMS" ]; then
     if [ "$DRY_RUN" = 1 ]; then
         echo "  [dry-run] write 'options $MOD $PTP_PARAMS' to $OPTIONS_CONF"
     else
-        printf '# Installed by deploy_pcie_kmod.sh --ptp: the endpoint PTP clock, for phc2sys.\noptions %s %s\n' \
-            "$MOD" "$PTP_PARAMS" | $SUDO tee "$OPTIONS_CONF" >/dev/null
+        printf '# Installed by deploy_pcie_kmod.sh %s: the endpoint PTP clock parameters.\noptions %s %s\n' \
+            "$PTP_ARG" "$MOD" "$PTP_PARAMS" | $SUDO tee "$OPTIONS_CONF" >/dev/null
         echo "  $OPTIONS_CONF -> options $MOD $PTP_PARAMS"
     fi
 elif [ -f "$OPTIONS_CONF" ]; then
     run rm -f "$OPTIONS_CONF"
-    echo "  removed $OPTIONS_CONF (PTP off for the boot-time load)"
+    echo "  removed $OPTIONS_CONF (the driver's PTP defaults apply to the boot-time load)"
 fi
 
-step "3. Make /dev/hololink_pcie* usable without root (group $GROUP, $UDEV_RULE)"
+step "3. Make /dev/hololink_pcie* and the endpoint's /dev/ptpN usable without root (group $GROUP, $UDEV_RULE)"
 # device_create() in the driver sets no devnode callback, so the node appears 0600 root:root
-# and nothing that opens it (the hsb_pcie module's control plane, the receiver,
+# and nothing that opens it (the cpnxversa_100 module's control plane, the receiver,
 # hololink_pcie_identity) runs as a plain user until udev re-owns it. Group + rule are
 # system-wide and idempotent; the user added is the one who invoked the script, which in
 # remote mode is the ssh user on the target.
@@ -471,18 +486,19 @@ else
         run groupadd -f "$GROUP"
         echo "  created group $GROUP"
     fi
-    if [ -f "$UDEV_RULE" ] && [ "$(grep -v '^#' "$UDEV_RULE" 2>/dev/null | grep -v '^$')" = "$UDEV_RULE_LINE" ]; then
+    if [ -f "$UDEV_RULE" ] && [ "$(grep -v '^#' "$UDEV_RULE" 2>/dev/null | grep -v '^$')" = "$UDEV_RULE_LINES" ]; then
         echo "  $UDEV_RULE already in place"
     elif [ "$DRY_RUN" = 1 ]; then
-        echo "  [dry-run] write '$UDEV_RULE_LINE' to $UDEV_RULE"
+        echo "  [dry-run] write to $UDEV_RULE:"
+        printf '%s\n' "$UDEV_RULE_LINES" | sed 's/^/  [dry-run]   /'
     else
-        printf '# Installed by deploy_pcie_kmod.sh: hand the Hololink PCIe endpoint nodes to group %s.\n%s\n' \
-            "$GROUP" "$UDEV_RULE_LINE" | $SUDO tee "$UDEV_RULE" >/dev/null
+        printf '# Installed by deploy_pcie_kmod.sh: hand the Hololink PCIe endpoint nodes and PTP hardware clocks to group %s.\n%s\n' \
+            "$GROUP" "$UDEV_RULE_LINES" | $SUDO tee "$UDEV_RULE" >/dev/null
         echo "  wrote $UDEV_RULE"
     fi
     run udevadm control --reload
-    # Re-apply to nodes that already exist; the ones insmod creates below get the rule anyway.
-    run udevadm trigger --subsystem-match=hololink_pcie
+    # Re-apply to nodes that already exist; the ones insmod creates below get the rules anyway.
+    run udevadm trigger --subsystem-match=hololink_pcie --subsystem-match=ptp
     if [ -z "$TARGET_USER" ] || [ "$TARGET_USER" = root ]; then
         echo "  no non-root invoking user to add to $GROUP (run via sudo from that user's account, or: sudo usermod -aG $GROUP <user>)"
     elif id -nG "$TARGET_USER" 2>/dev/null | tr ' ' '\n' | grep -qx "$GROUP"; then
@@ -520,6 +536,7 @@ step "5. Confirm the loaded module is the installed one"
 if [ "$DRY_RUN" = 1 ]; then
     echo "  [dry-run] compare the loaded module's build-id (or srcversion) with $KO, and $INSTALLED with $KO by sha256"
     echo "  [dry-run] check /dev/hololink_pcie* is crw-rw---- root $GROUP"
+    echo "  [dry-run] check each endpoint's /dev/ptpN is crw-rw-r-- root $GROUP"
     exit 0
 fi
 module_loaded || die "$MOD is not loaded after insmod (see 'sudo dmesg | tail')"
@@ -543,16 +560,23 @@ INSTALLED_SHA=$(sha256sum "$INSTALLED" | awk '{print $1}')
 [ "$INSTALLED_SHA" = "$KO_SHA" ] \
     || die "installed copy $INSTALLED differs from $KO (sha256 ${INSTALLED_SHA:0:16} vs ${KO_SHA:0:16})"
 echo "  loaded module == inserted file ($IDENTITY); installed copy == inserted file (sha256)"
-# The PTP parameters took effect as requested, and the PHC exists when asked for.
-for param in bootp_ptp ptp_clock; do
-    if [ -r "/sys/module/$MOD/parameters/$param" ]; then
-        want=N; [ "$PTP" = 1 ] && want=Y
-        got=$(cat "/sys/module/$MOD/parameters/$param")
-        [ "$got" = "$want" ] || die "$param reads $got after insmod, expected $want"
-    fi
-done
-if [ "$PTP" = 1 ]; then
-    PHC=""
+# The PTP parameters took effect as requested (the driver's defaults when none were given),
+# and the PHC exists and is readable whenever ptp_clock is on.
+if [ -r "/sys/module/$MOD/parameters/ptp_clock" ]; then
+    want=Y; [ "$PTP" = 0 ] && want=N
+    got=$(cat "/sys/module/$MOD/parameters/ptp_clock")
+    [ "$got" = "$want" ] || die "ptp_clock reads $got after insmod, expected $want"
+    PTP_CLOCK_ON=$got
+else
+    PTP_CLOCK_ON=N   # a driver predating the PTP support
+fi
+if [ -r "/sys/module/$MOD/parameters/bootp_ptp" ]; then
+    want=N; [ "$PTP" = 1 ] && want=Y
+    got=$(cat "/sys/module/$MOD/parameters/bootp_ptp")
+    [ "$got" = "$want" ] || die "bootp_ptp reads $got after insmod, expected $want"
+fi
+if [ "$PTP_CLOCK_ON" = Y ]; then
+    PHC=()
     for dev in /sys/class/ptp/ptp*; do
         [ -e "$dev/device" ] || continue
         case "$(readlink -f "$dev/device")" in
@@ -560,17 +584,39 @@ if [ "$PTP" = 1 ]; then
                 # A PCI function: ours if the hololink_pcie class device hangs off the same one.
                 bdf=$(basename "$(readlink -f "$dev/device")")
                 if [ -d "/sys/bus/pci/devices/$bdf/hololink_pcie" ]; then
-                    PHC="$PHC /dev/$(basename "$dev") ($bdf)"
+                    PHC+=("/dev/$(basename "$dev")")
+                    echo "  PTP hardware clock /dev/$(basename "$dev") ($bdf)"
                 fi
                 ;;
         esac
     done
-    if [ -n "$PHC" ]; then
-        echo "  PTP hardware clock:$PHC"
-        echo "  sync it with: sudo phc2sys -s CLOCK_REALTIME -c /dev/ptpN -O 0 -S 0.001 -m   (or -s /dev/ptp0 for a ConnectX source)"
-    else
+    if [ ${#PHC[@]} -gt 0 ]; then
+        echo "  read it with: phc_ctl /dev/ptpN get;  sync it with: sudo phc2sys -s CLOCK_REALTIME -c /dev/ptpN -O 0 -S 0.001 -m   (or -s /dev/ptp0 for a ConnectX source)"
+        if [ "$NODE_ACCESS_TOOLS" = 1 ]; then
+            # The ptp rule took: 0664 root:hololink. udev applies it asynchronously to the node
+            # the probe just registered, so settle first; a node it still missed is fixed by hand
+            # (that lasts until the driver is next reloaded, by which time the rule applies).
+            $SUDO udevadm settle --timeout=5 2>/dev/null || true
+            for dev in "${PHC[@]}"; do
+                perms=$(stat -c '%a %U %G' "$dev" 2>/dev/null || echo "missing")
+                if [ "$perms" = "664 root $GROUP" ]; then
+                    echo "  $dev is crw-rw-r-- root $GROUP"
+                elif [ "$perms" = missing ]; then
+                    echo "  WARNING: $dev does not exist although its PHC is registered" >&2
+                else
+                    run chgrp "$GROUP" "$dev"
+                    run chmod 0664 "$dev"
+                    echo "  $dev was '$perms'; set to crw-rw-r-- root $GROUP by hand (the udev rule did not apply;" \
+                         "check 'udevadm test $(readlink -f "/sys/class/ptp/$(basename "$dev")")')"
+                fi
+            done
+        fi
+    elif [ "$PTP" = 1 ]; then
         echo "  WARNING: --ptp was given but no PTP hardware clock was registered for a hololink_pcie endpoint;" \
              "the bitfile probably does not implement the bar_ptp block (see 'sudo dmesg | grep -i ptp')"
+    else
+        echo "  no PTP hardware clock registered for a hololink_pcie endpoint: the bitfile has no bar_ptp block" \
+             "(see 'sudo dmesg | grep -i ptp'); the endpoint works without it. Use --no-ptp to skip the probe-time read."
     fi
 fi
 echo "  $(lsmod | awk -v m="$MOD" '$1 == m')"
@@ -600,7 +646,7 @@ if [ ${#NODES[@]} -gt 0 ]; then
         done
     fi
 else
-    echo "  no endpoint bound yet (no /sys/class/hololink_pcie/*); check 'lspci -d 1204:' and 'sudo dmesg | tail'"
+    echo "  no endpoint bound yet (no /sys/class/hololink_pcie/*); check 'lspci -d 1204:' (or 'lspci -d 1172:' for the MitySOM-A5E / Agilex 3 carrier) and 'sudo dmesg | tail'"
 fi
 if [ "$NEEDS_RELOGIN" = 1 ]; then
     echo "  NOTE: $TARGET_USER was just added to $GROUP; that applies to new logins only --" \

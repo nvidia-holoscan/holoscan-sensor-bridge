@@ -7,6 +7,16 @@ Usage:
   generate_def.py --profile <path> [-o <output>]
   generate_def.py --archetype <slug> [--profile <path>] [-o <output>]
 
+Arguments:
+  --profile <path>      YAML or JSON profile (schema below)
+  --archetype <slug>    example archetype supplying defaults
+  -o, --output <path>   destination file; stdout when omitted
+  --allow-random-uuid   compatibility flag; a missing UUID is always generated
+
+Output:
+  The validated HOLOLINK_def.svh written to --output (or stdout); notes and
+  validation findings on stderr.
+
 The --profile argument accepts YAML or JSON (auto-detected by extension).
 If no `uuid:` is supplied, the generator creates a random 128-bit UUID and
 prints a NOTE to stderr — pin a specific value by adding `uuid:` to your
@@ -31,8 +41,10 @@ Profile schema (top-level keys, all optional):
   datauser_width: 1 | 2
   sensor_rx_count: <int|null>
   sif_rx_data_gen: <bool>
+  # RX lists are emitted verbatim into [N-1:0] arrays: leftmost = highest RX index, rightmost = RX0.
   sif_rx_widths: [<int>, …]    # length must match sensor_rx_count
-  sif_rx_packetizer_en: [0|1, …]
+  sif_rx_packetizer_en: [0|1|2, …]
+  sif_rx_pck_patterns: ["<PKT_* mask expression>", …]
   sif_rx_vp_count: [<int>, …]
   sif_rx_sort_resolution: [<int>, …]
   sif_rx_vp_size: [<int>, …]
@@ -65,9 +77,7 @@ Exit codes:
 import argparse
 import json
 import secrets
-import subprocess
 import sys
-import tempfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -87,6 +97,8 @@ def _resolve_lib_path() -> None:
 
 _resolve_lib_path()
 from lib.emitter import ARCHETYPE_DEFAULTS, build_profile, emit_svh  # noqa: E402
+from lib.parser import parse_text  # noqa: E402
+from lib.rules import run_all_rules  # noqa: E402
 
 
 def _load_profile(path: Path) -> Dict[str, Any]:
@@ -198,34 +210,22 @@ def main(argv=None) -> int:
         print(f"NOTE: {note}", file=sys.stderr)
     svh_text = emit_svh(profile)
 
-    # Validate via subprocess
-    validator = Path(__file__).resolve().parent / "validate_def.py"
-    with tempfile.NamedTemporaryFile(mode="w", suffix=".svh", delete=False) as tf:
-        tf.write(svh_text)
-        tmp_path = Path(tf.name)
     try:
-        proc = subprocess.run(
-            [sys.executable, str(validator), str(tmp_path), "--json"],
-            capture_output=True, text=True, check=False,
-        )
-        try:
-            result = json.loads(proc.stdout)
-        except json.JSONDecodeError:
-            print(f"ERROR: validator did not produce valid JSON. stdout:\n{proc.stdout}", file=sys.stderr)
-            return EXIT_VALIDATION_ERROR
-        errors = result.get("errors", [])
-        warnings = result.get("warnings", [])
-        if errors:
-            print("ERROR: generated file failed validation. Refusing to write output.", file=sys.stderr)
-            for e in errors:
-                print(f"  [{e['rule']}] line {e['line']} {e.get('macro') or '—'}: {e['msg']}", file=sys.stderr)
-            return EXIT_VALIDATION_ERROR
-        if warnings:
-            print(f"NOTE: {len(warnings)} warning(s) from validator (not blocking):", file=sys.stderr)
-            for w in warnings:
-                print(f"  [{w['rule']}] line {w['line']} {w.get('macro') or '—'}: {w['msg']}", file=sys.stderr)
-    finally:
-        tmp_path.unlink(missing_ok=True)
+        findings = run_all_rules(parse_text(svh_text, "<generated>"))
+    except Exception as e:  # noqa: BLE001
+        print(f"ERROR: generated file could not be parsed for validation: {e}", file=sys.stderr)
+        return EXIT_VALIDATION_ERROR
+    errors = [f for f in findings if f.severity == "error"]
+    warnings = [f for f in findings if f.severity == "warning"]
+    if errors:
+        print("ERROR: generated file failed validation. Refusing to write output.", file=sys.stderr)
+        for e in errors:
+            print(f"  [{e.rule}] line {e.line} {e.macro or '—'}: {e.msg}", file=sys.stderr)
+        return EXIT_VALIDATION_ERROR
+    if warnings:
+        print(f"NOTE: {len(warnings)} warning(s) from validator (not blocking):", file=sys.stderr)
+        for w in warnings:
+            print(f"  [{w.rule}] line {w.line} {w.macro or '—'}: {w.msg}", file=sys.stderr)
 
     # Write output
     if args.output:

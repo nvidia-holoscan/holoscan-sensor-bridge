@@ -237,15 +237,12 @@ GpuRoceTransceiver::~GpuRoceTransceiver()
 
 bool GpuRoceTransceiver::start()
 {
-    union ibv_gid rgid;
     uint32_t gid_index = 0;
     bool gid_found = false;
-    struct ibv_gid_entry ib_gid_entry = { 0 };
+    struct ibv_gid_entry ib_gid_entry = {};
     cudaError_t result_cuda;
     doca_error_t result;
     char gpu_bus_id[256];
-    int num_devices = 0;
-    int dmabuf_fd;
     struct cudaDeviceProp prop;
 
     HSB_LOG_DEBUG("Starting DOCA Verbs RoCE Receiver.");
@@ -782,7 +779,6 @@ bool GpuRoceTransceiver::check_async_events()
             break;
         }
 
-        auto event_type = async_event.event_type;
         // log the event
         HSB_LOG_INFO("DOCA got async event: {}", (int)async_event.event_type);
 

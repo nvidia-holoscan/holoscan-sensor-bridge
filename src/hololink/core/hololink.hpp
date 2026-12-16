@@ -1289,6 +1289,15 @@ protected:
      */
     void async_event_thread();
 
+    /**
+     * Deliver one event message to every listener registered with on_async_event(), in
+     * registration order, each inside its own try/catch. The Ethernet transport calls this
+     * from async_event_thread() with the words of the event datagram; a transport that
+     * learns of events another way (the PCIe module reads them out of an MSI-X-signalled
+     * host ring) calls it from its own thread with the same words.
+     */
+    void dispatch_async_event(uint32_t interrupt_active, uint32_t interrupt_state, uint64_t timestamp_s, uint32_t timestamp_ns);
+
 private:
     const std::string peer_ip_;
     const uint32_t control_port_;

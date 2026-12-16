@@ -1,8 +1,23 @@
-# In-process PCIe hololink_module (`hsb_pcie`): design
+# In-process PCIe hololink_module (`cpnxversa_100`): design
 
-The `hsb_pcie` module (`hololink_module/module/hsb_pcie/`, `.so`
+> **Source layout.** What every PCIe board's module is built from -- the control plane, the
+> data channel, the publisher base (`HsbPciePublisher`) and the driver access -- is in
+> `hololink_module/module/core_pcie/`, the PCIe counterpart of `module/core`. The kernel
+> driver's ABI headers (`hololink_pcie_uapi.h`, `hololink_pcie_bootp.h`) are not copied
+> there: the modules compile them from `src/ehsb/kmod/include/`. A board's directory
+> (`module/cpnxversa_100/`) holds its module entry and what differs, and is built with
+> `add_hololink_pcie_module()`. The sources of the data paths sit
+> with the operators in `hololink_module/host/operators/` (`pcie_receiver*`,
+> `pcie_metadata_scan`, `pcie_rx_layout`, and with the transmit path `pcie_transmitter*`,
+> `pcie_tx_pacer`); `core_pcie` compiles them from there into every PCIe module, which
+> publishes them as services, the way `module/core` compiles the RoCE receiver out of
+> `src/hololink/operators`. Where the text below says a file is in the module directory, the
+> path it gives is the current one.
+
+The `cpnxversa_100` module (`hololink_module/module/cpnxversa_100/` on
+`hololink_module/module/core_pcie/`, `.so`
 `hololink_58c1419b-1e7a-4120-95fd-4efc156187c1.so`) carries the HSB control plane over a
-Hololink PCIe endpoint without the `hsb_pcie` emulator daemon. The SDK keeps speaking HSB
+Hololink PCIe endpoint without the `cpnxversa_100` emulator daemon. The SDK keeps speaking HSB
 register addresses; its `read_uint32` / `write_uint32` calls are dispatched in-process onto
 BAR0 through the `hololink_pcie` kernel driver -- no ECB frame is built. On top of it sits a receive path the same module publishes (`PcieReceiverInterfaceV1`, consumed by the
 operator `hololink::module::operators::PcieReceiverOp` in `hololink_module/host/operators/`) whose
@@ -32,7 +47,7 @@ funnels into three methods of the class (`src/hololink/core/hololink.hpp`):
 On the UDP transport their bodies serialize the access into an ECB frame (`WR_BLOCK`,
 `RD_DWORD`, `RD_BLOCK`), hand it to `execute()` -> `send_control()` / `receive_control()`
 and parse the reply. Those three methods are the transport seam and are `virtual`.
-`PcieHololink` (`hololink_module/module/hsb_pcie/pcie_hololink.{hpp,cpp}`) subclasses
+`PcieHololink` (`hololink_module/module/core_pcie/pcie_hololink.{hpp,cpp}`) subclasses
 `module_core::LegacyHololinkAccess` (itself a `hololink::Hololink`) and overrides all three
 (re-exposing the inline overloads with `using Hololink::read_uint32; using
 Hololink::write_uint32;`). No frame is built: each pair is dispatched through the
@@ -87,7 +102,7 @@ added; behaviour is changed by subclassing.
   10 ms only when a bit was actually held -- on the CertusPro-NX Versa bit 0 is the IMX258's
   hardware reset on J37 and a freshly configured design holds it, so without this the
   camera's first I2C transaction NAKs), then runs `configure_hsb()` through the
-  overrides. **No sockets are opened and no thread is started**; `hololink_module_hsb_pcie_hololink_test`
+  overrides. **No sockets are opened and no thread is started**; `hololink_module_cpnxversa_100_hololink_test`
   (`StartOpensNoSocketsAndConfiguresHsb`) asserts the `/proc/self/fd` count is unchanged.
   On failure the object is left not-started and an endpoint opened by this call is closed.
 - `stop()`: clears `started_` and closes the endpoint. The destructor calls `stop()` first so
@@ -133,12 +148,12 @@ table as built by `AddressPolicy::build_ranges()`:
 | `0x0100-0x0187` (`ptp`) | Shadow | the SDK's Ethernet PTP words; the endpoint's own PTP block at the same BAR0 offsets is the kernel driver's (`bootp_ptp` / `ptp_clock`), never the SDK's |
 | `0x0188` (`ptp_sync_stat`) | ReadOnlyConstant `0xF` (`PTP_SYNC_STAT_LOCKED`) | `FPGA_PTP_SYNC_STAT` reads "locked" so `ptp_synchronize()` returns instead of waiting 30 s |
 | `0x018C-0x01FF` (`ptp`) | Shadow | rest of the PTP block |
-| `0x0200-0x020F` (`ctrl_evt`) | Shadow | CTRL_EVT scratch / rising / falling / clear: the endpoint bitfile does not execute CTRL_BUS_EVT programs, so these stay host-side for the software sequencer |
-| `0x0210-0x0223` (`ctrl_evt_host`) | Shadow | host MAC/IP/UDP ports and FPGA UDP port: Ethernet-only async-event delivery |
+| `0x0200-0x020F` (`ctrl_evt`) | ForwardIdentity | CTRL_EVT scratch / rising / falling / clear are the FPGA's: `configure_apb_event` / `clear_apb_event` select and acknowledge the events its `ctrl_bus_evt` block records into the host ring ("Control events over MSI-X vector 0" below) |
+| `0x0210-0x0223` (`ctrl_evt_host`) | Shadow | host MAC/IP/UDP ports and FPGA UDP port in the HSB map (Ethernet-only async-event delivery); on this bitfile the same offsets are the ring's `MEMWR_ADDR_LO/HI` and `PCIE_CTRL`, which `ControlEventRing` writes on the endpoint directly, so `configure_hsb()`'s broadcast address must stay host-side |
 | `0x0224-0x022B` (`ctrl_evt_apb`) | Shadow | `CTRL_EVT_APB_INTERRUPT_EN` 0x224, `CTRL_EVT_APB_TIMEOUT` 0x228: read by the software sequencer (the timeout bounds POLL) |
 | `0x022C` (`ctrl_evt_sw_event`) | ApbSequencer | `CTRL_EVT_SW_EVENT`: shadowed, and a write of 1 arms the software sequencer's deferred trigger |
 | `0x0230-0x0233` (`ctrl_evt_vlan`) | Shadow | event-channel VLAN word: Ethernet-only |
-| `0x0280-0x0287` (`ctrl_evt_stat`) | Shadow | `CTRL_EVT_STAT` 0x280, `CTRL_EVT_FSM_STAT` 0x284: written by the software sequencer (error bits) |
+| `0x0280-0x0287` (`ctrl_evt_stat`) | Shadow | `CTRL_EVT_STAT` 0x280, `CTRL_EVT_FSM_STAT` 0x284: written by the software sequencer (error bits); the ring reads the FPGA's `ACTIVE_EVENTS` (0x280) on the endpoint directly for its acknowledge handshake |
 | `0x2000-0x2FFF` (`apb_ram`) | Shadow | vector table + sequencer programs, executed from the shadow copy by the software sequencer; never reach the FPGA's EVT_RAM |
 | `0x00000-0xFFFFF` (`bar0`) | ForwardIdentity | everything else inside BAR0, **including `0x04` SYS_RST**; the module-native ring programs PCIE_DP / DP_PKT / MSI-X / DATA_GEN / GPIO here |
 | `0x01000000-0x01FFFFFF` (`sif`) | Shadow | Ethernet SIF packetizer block, incl. the I2S FIFO at 0x01200000 |
@@ -159,7 +174,7 @@ or outside `PcieEndpointInterface::BAR0_LEN`) maps to `RESPONSE_INVALID_ADDR`;
 
 BAR0 is 1 MiB: `USR_MODULE_END = 0x000fffff` (`hsb_pcie/hololink_pcie_bringup/lib/
 hololink_pcie/regs.py`, mirrored as `hololink::pcie::USR_MODULE_END` in
-`hololink_module/module/hsb_pcie/pcie_regs.hpp`). The SDK addresses the
+`hololink_module/module/core_pcie/pcie_regs.hpp`). The SDK addresses the
 I2C controller at HSB `I2C_CTRL = 0x03000200` and the SPI controller at `SPI_CTRL =
 0x03000000` (`src/hololink/core/hololink.hpp`). On the FPGA those same nv_hsb_ip blocks
 sit inside BAR0 at `I2C_CTRL_BASE = 0x40200` and `SPI_CTRL_BASE = 0x40000`
@@ -230,6 +245,72 @@ for its whole lifetime and uninstalls it in its destructor.
 (`hololink_module/tools/hololink_pcie_identity.cpp`) remains the general BAR0 bring-up aid
 (e.g. `--peek 0x0` for `GLB_SCRATCH`, `--peek 0x284` for `CTRL_EVT_FSM_STAT`).
 
+### Control events over MSI-X vector 0
+
+On an Ethernet HSB, `Hololink::start()` binds a UDP socket, programs its port into
+`CTRL_EVT_HOST_UDP_PORT`, and `async_event_thread()` parses the one datagram the FPGA sends
+per event -- `interrupt_active` (one bit per `Hololink::Event`), `interrupt_state`, 48-bit
+seconds, nanoseconds -- and calls every `AsyncEventListener` registered with
+`on_async_event()`. The CertusPro-NX Versa bitfile delivers the same 18 bytes over PCIe:
+its `ctrl_bus_evt` block (BAR0 `0x200`, the HSB `CTRL_EVT` block with the host-address words
+repurposed) writes each event as a record into a host ring at `CTRL_BUS_EVT_MEMWR_ADDR_LO/HI`
+(`0x210`/`0x214`), one 128-byte slot per event, 32 slots, the FPGA's write pointer
+wrapping, and raises **MSI-X vector 0** when `CTRL_BUS_EVT_PCIE_CTRL` (`0x218`) carries the
+requester id in `[15:0]` and `MSIX_ENABLE` (bit 16). The host acknowledges a record by
+writing its active mask to `CTRL_EVT_CLEAR`, waiting for `ACTIVE_EVENTS` (`0x280`) to drop
+the bits, and writing `CLEAR = 0` (the register is edge-triggered per bit). Which events are
+recorded is still `CTRL_EVT_RISING` / `CTRL_EVT_FALLING`, written by the SDK through the seam
+and now forwarded. Vector 0 is the layout's control-event vector (section 4, "MSI-X vector
+layout").
+
+`ControlEventRing` (`control_event_ring.{hpp,cpp}`) owns that ring and is to this module
+what the socket + `async_event_thread` are to the Ethernet class. `PcieHololink::start()`
+arms it right before `configure_hsb()` (where the Ethernet class creates its socket), and
+`stop()` tears it down before closing the endpoint:
+
+1. `start()`: `PcieEndpointInterface::dma_alloc` (4 KiB coherent, `HL_PCIE_IOC_DMA_ALLOC` +
+   `mmap` at `HL_PCIE_DMA_MMAP_BASE_PGOFF + handle`), zero the ring, acknowledge whatever a
+   previous owner left in `ACTIVE_EVENTS`, `msix_enable(0)` (`HL_PCIE_IOC_MSIX_CTRL`),
+   baseline the interrupt count, then program `MEMWR_ADDR_LO/HI` and last `PCIE_CTRL`, all
+   on the endpoint directly (the policy keeps those offsets host-side). It throws when vector
+   0 is not allocated, the driver refuses the allocation or the vector, or a word does not
+   write; `start()` then fails as a whole -- there is no silent "no events" mode.
+2. The thread parks in `HL_PCIE_IOC_MSIX_WAIT` on vector 0 (100 ms slices so `stop()` can
+   join) and on each interrupt drains the ring: the first time a record shows up it
+   synchronizes to the oldest valid record in the ring (the FPGA's pointer is wherever the
+   previous owner left it), then consumes slots in order -- copy the 18 bytes (volatile,
+   behind an acquire fence), zero the slot, acknowledge, advance, hand the record to the
+   handler. A timeout also drains once, so a record behind a lost interrupt cannot stall
+   the ring. A failing wait ends the thread with an error (never a throw out of a thread
+   body), exactly as the Ethernet thread does on a dead socket.
+3. The handler is `PcieHololink::deliver_control_event`: for every fired event whose
+   `CTRL_EVT_APB_INTERRUPT_EN` shadow bit is set it runs `ApbSequencer::run_event(event)`
+   (the program at `APB_RAM[event]`) under `access_mutex_` -- the FPGA would run its own
+   sequencer there on an Ethernet board, and this bitfile runs none -- except for
+   `SW_EVENT`, whose program the seam already ran synchronously when the SDK wrote
+   `CTRL_EVT_SW_EVENT` (that write never reaches the FPGA; a software-event record can only
+   come from a write to the register on the endpoint directly, as the self-tests do). Then
+   `Hololink::dispatch_async_event(active, state, s, ns)`, the dispatch loop factored out of
+   `async_event_thread`, so listeners see exactly what they see on Ethernet. Just before
+   that, the record goes to the optional `PcieHololink::set_control_event_observer` hook:
+   module-local, the only way to observe an event without a listener callback (`I2C_BUSY`,
+   `SW_EVENT`), set by the self-tests and by nothing in production.
+4. `reset()`: `SYS_RST` clears the ring words; the allocation, the vector enable and the
+   thread are the host's and survive, so `ControlEventRing::reprogram()` rewrites the three
+   words before `post_reset_configuration()`.
+5. `stop()`: join, `PCIE_CTRL = 0`, `MEMWR_ADDR = 0`, `msix_enable(0, false)`, `dma_free`.
+
+`PcieEndpointInterface` grew the four calls this needs (`dma_alloc` / `dma_free` /
+`msix_enable` / `msix_wait`, with `Status::INVALID_VECTOR` / `TIMEOUT` / `FAILED` /
+`UNSUPPORTED`); `LoopbackPcieEndpoint` models them (host memory, a counter + enable per
+vector behind a condition variable) plus the FPGA side -- `raise_control_event()` writes a
+record at its write pointer, sets `ACTIVE_EVENTS` and fires vector 0; a `CLEAR` write drops
+bits; a level change on `SW_EVENT` written on the endpoint is recorded when its edge is
+enabled -- so the whole path runs under ctest. On the bench
+(`CpnxVersa100Hardware.ControlEventsArriveOverMsixVector0`, 2026-10-20, Thor + `0004:06:00.0`)
+40 software-event edges came back in order with one interrupt each and a mean
+write-to-callback latency of 24-55 us.
+
 ## 2. Enumeration standard
 
 ### Discovery: the kernel driver announces PCIe endpoints over bootp
@@ -240,7 +321,7 @@ PCIe work; `adapter.hpp` carries nothing PCIe-specific. PCIe endpoints reach tha
 way Ethernet boards do: the `hololink_pcie` kernel driver publishes a bootp announcement for
 every bound endpoint.
 
-- **Publisher** (`hsb_pcie/driver/hololink_pcie_drv.c`, `hl_pcie_bootp_work_fn`): one delayed
+- **Publisher** (`src/ehsb/kmod/hololink_pcie_drv.c`, `hl_pcie_bootp_work_fn`): one delayed
   work on the shared system workqueue, scheduled at probe (first announcement immediately, so a
   hot-plugged board is visible within a second) and re-armed every `HZ` while any device is
   bound. Under `hl_pcie_devices_lock` it walks the device array and, for each endpoint whose
@@ -269,9 +350,9 @@ every bound endpoint.
   re-arms for the ones that remain; `hl_pcie_exit` cancels once more after
   `pci_unregister_driver`. `bootp_announce=0` disables publishing. Only the initial network
   namespace sees the announcements.
-- **Payload** (`hololink_module/module/hsb_pcie/hololink_pcie_bootp.h`, plain C over `__u8`
-  so the same inline filler compiles in the kmod and in the userspace test; the driver tree
-  carries a byte-identical copy): `op=1`, **`htype=0x50`** (`HL_PCIE_BOOTP_HTYPE_PCIE`,
+- **Payload** (`src/ehsb/kmod/include/hololink_pcie_bootp.h`, plain C over `__u8` so the same
+  inline filler compiles in the kmod and in the userspace test; the modules and the
+  test include it from there): `op=1`, **`htype=0x50`** (`HL_PCIE_BOOTP_HTYPE_PCIE`,
   ASCII 'P'; not an IANA hardware type, which stop at 37 -- Ethernet boards send 1),
   **`hlen=4`**, `xid` = `(domain << 16) | requester_id`, `secs` since bind, **`ciaddr` =
   `(domain << 16) | (bus << 8) | devfn`**, **`chaddr[0..3]`** = the same BDF big-endian
@@ -301,7 +382,7 @@ every bound endpoint.
   non-loopback address of the host (informational; nothing consumes it. A userspace sender
   from `127.0.0.1` still yields `127.0.0.1`).
   The parser also stamps `control_port = 8192` and `sequence_number_checking = 1`.
-- **`hsb_pcie` module, `update_metadata`** (`hsb_pcie_publisher.hpp`; runs after the UUID
+- **`cpnxversa_100` module, `update_metadata`** (`hsb_pcie_publisher.hpp`; runs after the UUID
   match, before the shared `HsbIpPublisher` path and before the Adapter matches `register_ip`
   / `wait_for_channel` subscribers on `peer_ip`): for **`htype 0x50`** with a 4-byte `chaddr`
   the bytes are rendered as the textual BDF (`"0005:01:00.0"`, `pcie::bdf32_to_string`) into
@@ -318,7 +399,7 @@ every bound endpoint.
   --raw`) therefore see the parser's view of a PCIe endpoint -- `peer_ip` the source address,
   `mac_id` `"00:05:01:00"`, no tail keys -- and every post-enrichment subscriber the BDF.
 - **Module stamps the BDF and decides the serial** (`HsbPciePublisher::update_board_metadata`,
-  `module/hsb_pcie/hsb_pcie_publisher.hpp`): the `.so` is selected by the board UUID like any
+  `module/core_pcie/hsb_pcie_publisher.hpp`): the `.so` is selected by the board UUID like any
   module, and `EnumerationInterfaceV1::update_metadata` runs on a mutable record **after** the
   raw subscribers and **before** `register_ip` / `wait_for_channel` matching
   (`Adapter::enumerate`, `adapter.cpp`). Shape 1a (current driver, `hardware_type == 0x50`):
@@ -356,7 +437,7 @@ output without loading modules.
 
 ### Metadata a PCIe endpoint ends up with
 
-Integer values are `int64_t`. Origin: **P** = bootp parser, **M** = `hsb_pcie` module,
+Integer values are `int64_t`. Origin: **P** = bootp parser, **M** = `cpnxversa_100` module,
 **A** = `Adapter::use_sensor`.
 
 | Key | Value | Origin |
@@ -380,7 +461,7 @@ Integer values are `int64_t`. Origin: **P** = bootp parser, **M** = `hsb_pcie` m
 | `data_plane` | `0` (required by `HsbIpPublisher`) | P |
 | `enum_version`, `compat_id`, `transmitted_packet_count`, `seconds`, `flags`, `hardware_address_length`, ... | as parsed | P |
 | `control_port` | `8192` (parser constant; read only by the Ethernet default `HololinkV1::create_backing()`, which `PcieHololinkV1` overrides -- unused) | P |
-| `sensor`, `vp_address` (`0x1000 + 0x40 * n`), `vp_mask`, `pcie_vector = n` | `PcieChannelConfigurationV1::use_sensor` (`hsb_ip_sensor_metadata(md, n, data_plane=0, sifs_per_sensor=1)`); `TOTAL_SENSORS` is 2 | A |
+| `sensor`, `vp_address` (`0x1000 + 0x40 * n`), `vp_mask`, `pcie_vector = 8 + 2n` (sensor n's RX vector; see "MSI-X vector layout" in section 4) | `PcieChannelConfigurationV1::use_sensor` (`hsb_ip_sensor_metadata(md, n, data_plane=0, sifs_per_sensor=1)`); `TOTAL_SENSORS` is 2 | A |
 
 Optional app-supplied override read by the module (cannot travel in bootp; hand-built
 metadata and tests only): `pcie_backend` (`device` default, or `loopback` with `pcie_minor`).
@@ -392,7 +473,7 @@ most significant. `uuid[0..3]` = `HSB_UUID_3` big-endian, `uuid[4..7]` = `HSB_UU
 (0xB4), `uuid[8..11]` = `HSB_UUID_1` (0xB0), `uuid[12..15]` = `HSB_UUID_0` (0xAC); printing
 the bytes in array order as 8-4-4-4-12 hex gives the canonical text. This is the order of
 `hl_pcie_identity_info::uuid`, of the `uuid` sysfs attribute (`%pUb`), of the bootp vendor
-`uuid[16]` (`hl_pcie_identity_uuid_bytes`), and of `HSB_PCIE_MODULE_UUID` in
+`uuid[16]` (`hl_pcie_identity_uuid_bytes`), and of `CPNXVERSA_100_MODULE_UUID` in
 `loopback_pcie_endpoint.hpp`. `uuid_from_text()` accepts hyphenated or bare 32-digit hex,
 any case.
 
@@ -412,7 +493,7 @@ driver's handle on that function: minors are assigned in probe order and move wh
 board is added, a slot is re-enumerated or the driver is reloaded, so keying on them would
 make the channel identity depend on boot history. Everything that needs the node derives it
 from the BDF at the moment of use, through the header-only resolvers in
-`hololink_module/module/hsb_pcie/pcie_sysfs.hpp`: the class device is a
+`hololink_module/module/core_pcie/pcie_sysfs.hpp`: the class device is a
 child of the PCI device (`device_create(class, &pdev->dev, ...)`), so
 `/sys/bus/pci/devices/<bdf>/hololink_pcie/hololink_pcieN` names the minor directly, and a
 walk of `/sys/class/hololink_pcie/*/{bdf,device}` is the fallback. The header is shared by
@@ -435,11 +516,11 @@ SUBSYSTEM=="hololink_pcie", ATTR{uuid}=="?*", SYMLINK+="hololink/by-uuid/$attr{u
 
 ### Board UUID and the identity tool
 
-The framework selects a board's module by the UUID the board reports. The hsb_pcie endpoint
+The framework selects a board's module by the UUID the board reports. The cpnxversa_100 endpoint
 bitfile reports **`58c1419b-1e7a-4120-95fd-4efc156187c1`** in BAR0 `HSB_UUID_3..0` and holds
 those registers read-only (writes are refused), so that value is the board identity and the
 module is built as `hololink_58c1419b-1e7a-4120-95fd-4efc156187c1.so`
-(`pcie::HSB_PCIE_MODULE_UUID`, `hsb_pcie::HSB_PCIE_MODULE_UUID`). A future bitfile that
+(`pcie::CPNXVERSA_100_MODULE_UUID`, `cpnxversa_100::CPNXVERSA_100_MODULE_UUID`). A future bitfile that
 reports a different UUID needs either a second `add_hololink_module(... UUID ...)` entry or a
 `hololink_<uuid>.so` symlink to this module in the module directory; nothing is written to
 the board. The daemon-era UUID programming (`MSIXPCIE::program_uuid`) is therefore not part
@@ -467,10 +548,10 @@ Reference: `hsb_pcie/hololink_pcie_bringup/` (driver, uapi and regs byte-identic
 publishes and a **receiver** the host owns:
 
 - **Channel (module side, owns every register):**
-  `hololink_module/module/hsb_pcie/pcie_data_channel_v1.{hpp,cpp}` (`PcieDataChannelV1`),
+  `hololink_module/module/core_pcie/pcie_data_channel_v1.{hpp,cpp}` (`PcieDataChannelV1`),
   the impl of `PcieDataChannelInterfaceV1` declared in the module-owned public header
-  `hololink_module/module/hsb_pcie/include/hololink/module/hsb_pcie/pcie_data_channel.hpp`
-  (INTERFACE target `hololink::hsb_pcie::headers`, namespace `hololink::module::hsb_pcie`,
+  `hololink_module/module/core_pcie/include/hololink/module/core_pcie/pcie_data_channel.hpp`
+  (INTERFACE target `hololink::core_pcie::headers`, namespace `hololink::module::core_pcie`,
   section 5). It is the PCIe counterpart of `module_core::RoceDataChannelV1`: has-a with the
   per-channel `DataChannelInterfaceV1` anchor, keyed `serial=<n>;data_channel=<k>`, and its
   `attach_receiver(receiver, chunk_pages)` / `detach_receiver()` / `arm()` / `disarm()` /
@@ -479,9 +560,9 @@ publishes and a **receiver** the host owns:
   address policy applies to the channel like to any client.
 - **Receiver (module side as well; owns memory and the interrupt):** the service
   `PcieReceiverInterfaceV1` (public header
-  `hololink_module/module/hsb_pcie/include/hololink/module/hsb_pcie/pcie_receiver.hpp`, with the
+  `hololink_module/module/core_pcie/include/hololink/module/core_pcie/pcie_receiver.hpp`, with the
   `PcieReceiverFrameInfoV1` POD), implemented by `PcieReceiverV1`
-  (`module/hsb_pcie/pcie_receiver_v1.{hpp,cpp}`) over the backing `pcie::PcieReceiver`
+  (`host/operators/pcie_receiver_v1.{hpp,cpp}`) over the backing `pcie::PcieReceiver`
   (`pcie_receiver.{hpp,cpp}`, `parse_rx_metadata`; `pcie_rx_layout.hpp` -- `RxRingConfig`,
   `RxRingLayout` with `validate()` / `validate_buffer()`; `pcie_device_access.{hpp,cpp}`), all
   compiled into the module `.so`. `start(cu_buffer, cu_buffer_size, cu_frame_size,
@@ -497,13 +578,18 @@ publishes and a **receiver** the host owns:
   and builds a fresh backing per run; its two `make_*` hooks are where a board-specific module
   substitutes a subclass, the role `make_receiver()` plays on the RoCE side. The backing
   receiver holds no `HololinkInterfaceV1` and writes no register: it implements
-  `hsb_pcie::PcieReceiverAttachmentV1` (`iova`, `window_bytes`, `buf_inc_pages`,
-  `num_buffers`, `requester_id` from the device identity, `vector` = sensor,
-  `disable_metadata`) and the channel reads those to program the endpoint; before `start()`
+  `cpnxversa_100::PcieReceiverAttachmentV1` (`iova`, `window_bytes`, `buf_inc_pages`,
+  `num_buffers`, `vector` = sensor, `disable_metadata`) and the channel reads those to
+  program the endpoint; before `start()`
   and after `close()` they throw rather than hand the channel a default. The receiver owns
-  the interrupt side entirely: it enables its vector through the driver
+  the interrupt side entirely: it enables its vector -- the sensor's RX vector in the
+  endpoint's layout, `8 + 2 * sensor` (`RxRingConfig::vector`, stamped as `pcie_vector` by
+  `use_sensor`; the service refuses any other value) -- through the driver
   (`HL_PCIE_IOC_MSIX_CTRL`) in `start()`, waits on it (`HL_PCIE_IOC_MSIX_WAIT`), and disables
-  it in `close()`; no userspace code writes the MSI-X table. The former host-side ring class
+  it in `close()`; no userspace code writes the MSI-X table. On a host whose MSI budget gave
+  the driver fewer vectors than the FPGA advertises, `start()` fails with an "MSI-X
+  UNDER-ALLOCATED" error naming the sensors that can still be received (`msix_sifs_served`),
+  and `PcieHololink::start()` has already logged the same at error level. The former host-side ring class
   is gone; its slot arithmetic moved into `pcie_rx_layout.hpp` and its HSB register sequence
   into the channel.
 - **Operator:** `hololink_module/host/operators/pcie_receiver_op.cpp` (header
@@ -513,9 +599,11 @@ publishes and a **receiver** the host owns:
   (`page_size = round_up(frame_size, 128) + 128`, `buffer_size = page_size * pages`) to size the
   frame buffer, `receiver_->start(buffer, size, frame_size, page_size, pages)`,
   `channel_->attach_receiver(receiver_, chunk_pages)`, monitor thread, `device_start`; `stop()`
-  = `device_stop`, `channel_->detach_receiver()`, `receiver_->close()`, join. The operator owns
-  the frame buffer, the monitor thread and the Holoscan plumbing and nothing PCIe-specific
-  below the two service interfaces.
+  = `device_stop`, `channel_->detach_receiver()`, `receiver_->close()` (which drains the frame
+  in flight and watches the ring before it releases, see "Teardown" under Hazards), join; a
+  ring `close()` held keeps its frame buffer alive for the life of the process. The operator
+  owns the frame buffer, the monitor thread and the Holoscan plumbing and nothing
+  PCIe-specific below the two service interfaces.
 
 
 ### Carried over unchanged
@@ -523,7 +611,7 @@ publishes and a **receiver** the host owns:
 | Item | Reference | Module |
 |---|---|---|
 | Page arithmetic: metadata block at `align_up(frame_bytes, 128)` (fixed by the endpoint), `BUF_INC = page_bytes/128` (0 for one page) | `pcie_rx_ring.cpp` (constructor; slots padded to 4 KiB for MemRd replay) | `pcie_rx_layout.hpp` (`RxRingLayout::compute`): the page size is the caller's, laid out as `RoceReceiverOp` does (`round_up(frame, 128) + 128`; no 4 KiB padding, there is no MemRd replay on this path); pinned by `hololink_module_pcie_receiver_test`. The RAW10 frame size itself (`640 + 2400*1080` for the IMX258) is the CSI converter's (`CsiToBayerOp::get_csi_length`, pinned by `hololink_module_imx258_test`), not the receiver's: the reference's `Raw10Geometry` has no module counterpart |
-| HSB register sequence: disarm this sensor's `DP_PKT_VIP_MASK` bit (the CertusPro-NX Versa has no data generator, so the reference's `DATA_GEN_ENA = 0` has nothing to address) -> `DP_PKT_LEN = chunk_pages` -> `PCIE_DP` words `BUF_BASE_HI` (`iova >> 32`), `REQUESTER_ID`, `BUF_INC`, `BUF_START` (`iova & 0xFFFFFFFF`), `BUF_LEN`, `BUF_PTR_RANGE` (`num_buffers - 1`), `METADATA_CTRL` (0) -> arm | reference ring `program()` + `start()` | `PcieDataChannelV1::attach_receiver()` (`pcie_data_channel_v1.cpp`), verbatim minus the reference's MSI-X table writes (see "Changed"); asserted by `hololink_module_hsb_pcie_test` `PcieDataChannelProgramsAndArmsPerSensor` over the loopback register file, which also pins every MSI-X entry word to its pre-attach value |
+| HSB register sequence: disarm this sensor's `DP_PKT_VIP_MASK` bit (the CertusPro-NX Versa has no data generator, so the reference's `DATA_GEN_ENA = 0` has nothing to address) -> `DP_PKT_LEN = chunk_pages` -> `PCIE_DP` words `BUF_BASE_HI` (`iova >> 32`), `BUF_INC`, `BUF_START` (`iova & 0xFFFFFFFF`), `BUF_LEN`, `BUF_PTR_RANGE` (`num_buffers - 1`), `METADATA_CTRL` (0) -> arm | reference ring `program()` + `start()` | `PcieDataChannelV1::attach_receiver()` (`pcie_data_channel_v1.cpp`), verbatim minus the reference's MSI-X table writes and its `REQUESTER_ID` write (see "Changed"); asserted by `hololink_module_cpnxversa_100_test` `PcieDataChannelProgramsAndArmsPerSensor` over the loopback register file, which also pins every MSI-X entry word and the reserved `PCIE_DP` word `0x04` to their pre-attach values |
 | Arm/disarm edges on `DP_PKT_VIP_MASK` (0x3030C) are **posted**, never read back | `start()` / `stop()` | `PcieDataChannelV1::arm()` / `disarm()` / the edges inside attach / detach (now per-bit RMW, below) |
 | `HL_PCIE_IOC_MSIX_INFO` with `reset_count` zeroes the vector's completion counter before the first wait | `pcie_device.cpp` | `PcieReceiver::start()` (the routing fields the ioctl also returns are no longer used for programming; see "Changed") |
 | Slot metadata block: the 48-byte HSB end-of-frame block -- `flags` @0x00 BE32, `valid_bytes` @0x18 BE64, `frame_number` @0x22 BE16 -- zero-padded from 0x30; sentinel-filled block = not written | `read_metadata()` (which also decoded the older WR-IMM payload layout @0x50/@0x68/@0x72) | `parse_rx_metadata()` (`RxMetadata::written` / `parsed`). The WR-IMM layout of older bitfiles is **not** decoded any more: a written block with non-zero padding is reported in the miss diagnostics and never delivered |
@@ -535,13 +623,13 @@ publishes and a **receiver** the host owns:
 | Item | Reference | Module | Why |
 |---|---|---|---|
 | Who programs the registers | the receive ring, on its own fd | the **module's** `PcieDataChannelV1` (`PcieDataChannelInterfaceV1`), keyed per `(serial, data_channel)` like `RoceDataChannelV1`; the receiver exposes what to program (`PcieReceiverAttachmentV1`) and never touches a register. `HsbPciePublisher::construct_board_services` publishes it next to the `DataChannelInterfaceV1` anchor | the same channel / receiver split as RoCE: one place programs the data plane on every transport, and the receive library needs no control plane at all |
-| Register access | `PcieDevice::read32/write32` -> `HL_PCIE_IOC_READ/WRITE` on the ring's own fd | `HololinkInterfaceV1::write_uint32({bar0_offset}, {value})` / `read_uint32` on the per-board service the channel's anchor resolves (`PcieDataChannelV1::write_posted` / `read_reg`); the `hsb_pcie` module executes them against BAR0 through its address policy | one control plane for SDK and receiver; no `pcie_transaction`, no relay, no bypass of the address policy |
+| Register access | `PcieDevice::read32/write32` -> `HL_PCIE_IOC_READ/WRITE` on the ring's own fd | `HololinkInterfaceV1::write_uint32({bar0_offset}, {value})` / `read_uint32` on the per-board service the channel's anchor resolves (`PcieDataChannelV1::write_posted` / `read_reg`); the `cpnxversa_100` module executes them against BAR0 through its address policy | one control plane for SDK and receiver; no `pcie_transaction`, no relay, no bypass of the address policy |
 | Verified writes | plain writes | every configuration register is write + readback, mismatch throws naming the register (`write_verified`), after the channel disarmed itself; only the `VIP_MASK` edges stay posted | catches a BAR path returning all-ones or a register that ignores the write |
 | Arm / disarm | whole-word posted writes of `1 << sensor` / `0` to `DP_PKT_VIP_MASK` | **read-modify-write of this sensor's bit only**: `arm()` = `HololinkInterfaceV1::or_uint32(DP_PKT_BASE + DP_PKT_VIP_MASK, vp_mask)`, `disarm()` = `and_uint32(..., ~vp_mask)` (`PcieDataChannelV1::set_vip_bit`, `vp_mask` from the metadata = `1 << sensor`); `attach_receiver()`'s initial quiesce and `detach_receiver()` are the same `and_uint32`; `PcieDataGenerator::quiesce_rx()` and `select_sensor_rx_source()` clear only their sensor's bit too. The module serializes the read and the write (`Hololink::execute`); the write itself is still posted. Asserted by `PcieDataChannelProgramsAndArmsPerSensor` (VIP_MASK 0x1 after sensor 0 attaches -> 0x3 after sensor 1 -> 0x1 after sensor 1 detaches -> 0x0) | the word is shared by both sensors; a whole-word write from one ring stopped (or started) the other sensor's stream |
 | Device fd | one fd for everything, `flock(LOCK_EX)` on it | `PcieDeviceAccess` (`pcie_device_access.cpp`) opens `/dev/hololink_pcieN` -- derived from `peer_ip` (the BDF) via `pcie::device_node_for_bdf()` in `PcieReceiverOp::device_node_from_metadata()`; a literal node is accepted as a convenience -- **only** for dmabuf import / release, `HL_PCIE_IOC_DMA_ALLOC` / `HL_PCIE_IOC_DMA_FREE` + `mmap` (host-staging opt-in only), `HL_PCIE_IOC_MSIX_INFO`, `HL_PCIE_IOC_MSIX_CTRL`, `HL_PCIE_IOC_MSIX_WAIT`, `HL_PCIE_IOC_IDENTITY`; no flock | registers go through the module's channel; the fd is receiver-owned so the kernel's `quiesce_on_release` is scoped to the DMA owner |
-| Frame memory | `HL_PCIE_IOC_DMA_ALLOC` coherent host memory, `mmap`, `memset` sentinel, then `cudaMemcpyAsync` H2D of a staging copy per frame | `cuMemGetHandleForAddressRange(CU_MEM_RANGE_HANDLE_TYPE_DMA_BUF_FD)` on the caller's `ReceiverMemoryDescriptor`, allocated with `Placement::Device` (`cuMemAlloc` on a discrete and on an integrated GPU alike: the descriptor's automatic `cuMemHostAlloc` choice on Tegra cannot be dma-buf exported) + `HL_PCIE_IOC_DMABUF_IMPORT` (`import_dmabuf`); the page is wrapped zero-copy in the output tensor. There is no host-staging path: an endpoint that cannot reach the caller's memory is a different module (`make_device_access` hook), not an option on the V1 contract | frames land where the caller allocated them; the driver's `hl_pcie_dmabuf_check` enforces the address-generator constraints |
-| MSI-X table ownership | `initialize_msix_table()` masks **and programs all** vectors on every ring construction from `HL_PCIE_IOC_MSIX_INFO`, then unmasks `vector = sensor`; the ring throws if `msg_addr > UINT32_MAX` | **the kernel owns the table; no userspace write to `0x8000-0x83FF` at all.** The driver requests every vector disabled (`IRQF_NO_AUTOEN`, eager `IRQ_DISABLE_UNLAZY`) and flips one with `enable_irq()` / `disable_irq()` on `HL_PCIE_IOC_MSIX_CTRL` (ioctl 14, per fd, refcounted across fds) or implicitly on the first `HL_PCIE_IOC_MSIX_WAIT`; on the 0 -> 1 transition it first restores the entry's address/data from the kernel's cached message (`get_cached_msi_msg`), so an entry wiped by `SYS_RST` comes back. `PcieReceiver::start()` enables its vector after the counter baseline; `close()` disables it after the monitor has drained and before the mapping is released; the fd's close drops any holds left. `PcieDataChannelV1` neither programs nor masks anything in the table -- the channel's surface is the HSB blocks only (section 5). Asserted by `PcieDataChannelProgramsAndArmsPerSensor` (every entry word identical before and after attach / detach) and by the receiver test (`ctrl_calls` = enable on start, disable on close; `UNSUPPORTED` from a driver without the ioctl fails `start()`) | the table format and its location are PCI-spec facts, not HSB registers, and the kernel already programs them; a userspace mask write behind the kernel's back is undone by the next affinity change, and a mask-all from one ring silenced the sibling's live vector. What remains board-specific about interrupts is the `vector == sensor` convention, stamped once by `PcieChannelConfigurationV1` |
-| Completion wait | poll `HL_PCIE_IOC_MSIX_INFO` every 1 ms until `irq_count` changes | `HL_PCIE_IOC_MSIX_WAIT` (`wait_frame`), blocking with a 100 ms bound (`MONITOR_WAIT_MS`) so `stop()` / `close()` are noticed; `PcieReceiver::start()` reads `MSIX_INFO` with `reset_count`, takes a baseline `wait_frame(vector, 0, 0, last)`, then enables the vector (`MSIX_CTRL`) before the channel arms -- a completion raised between arm and the monitor's first wait sits in the pending-bit array and is delivered on the spot, so the wait itself is unchanged by the kernel-owned table. `stop()` only stops the monitor and wakes `get_next_frame()` waiters (disarming is the channel's `detach_receiver()`); `close()` additionally waits for `blocking_monitor()` to return before releasing the mapping, so a frame completed during the disarm is still decoded on live memory (host-staged path) | no polling floor on latency, no ioctl per poll |
+| Frame memory | `HL_PCIE_IOC_DMA_ALLOC` coherent host memory, `mmap`, `memset` sentinel, then `cudaMemcpyAsync` H2D of a staging copy per frame | chosen per GPU by `PcieReceiverOp::start` from `CU_DEVICE_ATTRIBUTE_DMA_BUF_SUPPORTED`, with no copy on either path. Supported (a discrete GPU on the open kernel modules): `cuMemGetHandleForAddressRange(CU_MEM_RANGE_HANDLE_TYPE_DMA_BUF_FD)` on the caller's `ReceiverMemoryDescriptor`, allocated with `Placement::Device` (the descriptor's automatic `cuMemHostAlloc` choice on Tegra cannot be exported) + `HL_PCIE_IOC_DMABUF_IMPORT` (`import_dmabuf`), through `PcieReceiverInterfaceV1::start`. Not supported (an integrated GPU: Thor reports 0 and the export fails with `CUDA_ERROR_INVALID_VALUE` even for `cuMemAlloc` memory): `PcieReceiverInterfaceV1::start_endpoint_allocated` has the receiver allocate the ring through the driver -- `HL_PCIE_IOC_DMA_ALLOC`, `mmap`, `cuMemHostRegister(CU_MEMHOSTREGISTER_DEVICEMAP)` (`PcieDeviceAccess::alloc_host_coherent`) -- and kernels read the frames in place; the monitor reads the metadata blocks straight out of the mapping. The page is wrapped zero-copy in the output tensor on both paths, and the tensor holds `frame_buffer_owner()` so a frame still downstream outlives `close()` (the driver refcounts live mappings, so `DMA_FREE` at close is safe). There is no host-staging copy anywhere | frames land where the consumer reads them on every GPU; the driver's `hl_pcie_dmabuf_check` enforces the address-generator constraints on the exported path, `DMA_ALLOC` picks a reachable IOVA on the other |
+| MSI-X table ownership | `initialize_msix_table()` masks **and programs all** vectors on every ring construction from `HL_PCIE_IOC_MSIX_INFO`, then unmasks `vector = sensor`; the ring throws if `msg_addr > UINT32_MAX` | **the kernel owns the table; no userspace write to `0x8000-0x847F` at all.** The driver requests every vector disabled (`IRQF_NO_AUTOEN`, eager `IRQ_DISABLE_UNLAZY`) and flips one with `enable_irq()` / `disable_irq()` on `HL_PCIE_IOC_MSIX_CTRL` (ioctl 14, per fd, refcounted across fds) or implicitly on the first `HL_PCIE_IOC_MSIX_WAIT`; on the 0 -> 1 transition it first restores the entry's address/data from the kernel's cached message (`get_cached_msi_msg`), so an entry wiped by `SYS_RST` comes back. `PcieReceiver::start()` enables its vector after the counter baseline; `close()` disables it after the monitor has drained and before the mapping is released; the fd's close drops any holds left. `PcieDataChannelV1` neither programs nor masks anything in the table -- the channel's surface is the HSB blocks only (section 5). Asserted by `PcieDataChannelProgramsAndArmsPerSensor` (every entry word identical before and after attach / detach) and by the receiver test (`ctrl_calls` = enable on start, disable on close; `UNSUPPORTED` from a driver without the ioctl fails `start()`) | the table format and its location are PCI-spec facts, not HSB registers, and the kernel already programs them; a userspace mask write behind the kernel's back is undone by the next affinity change, and a mask-all from one ring silenced the sibling's live vector. What remains board-specific about interrupts is the `vector == sensor` convention, stamped once by `PcieChannelConfigurationV1` |
+| Completion wait | poll `HL_PCIE_IOC_MSIX_INFO` every 1 ms until `irq_count` changes | `HL_PCIE_IOC_MSIX_WAIT` (`wait_frame`), blocking with a 100 ms bound (`MONITOR_WAIT_MS`) so `stop()` / `close()` are noticed; `PcieReceiver::start()` reads `MSIX_INFO` with `reset_count`, takes a baseline `wait_frame(vector, 0, 0, last)`, then enables the vector (`MSIX_CTRL`) before the channel arms -- a completion raised between arm and the monitor's first wait sits in the pending-bit array and is delivered on the spot, so the wait itself is unchanged by the kernel-owned table. `stop()` only stops the monitor and wakes `get_next_frame()` waiters (disarming is the channel's `detach_receiver()`); `close()` additionally waits for `blocking_monitor()` to return before releasing the mapping, so a frame completed during the disarm is still decoded on live memory. The written slot is found by decoding every slot's metadata block: a CUDA kernel compiled at `start()` with NVRTC for the GPU that owns the ring (`MetadataScanner`, `pcie_metadata_scan.cpp`, one thread per slot, results in pinned memory the host reads in place) on both the dma-buf and the host-coherent ring, with the one-read-per-slot path (`read_slot_metadata`) as the fallback when no CUDA context or kernel is available and for the miss diagnostics | no polling floor on latency, no ioctl per poll |
 | Slot selection | scan every slot for `valid_bytes == frame_bytes` and the newest unseen `frame_number` | same rule (`PcieReceiver::find_newest_frame()`): scan every slot's metadata block, skip blocks with zero bytes or a `(slot, frame_number)` already delivered, pick the frame furthest ahead of the last delivered one (mod 2^16), with a 50 ms settle window after the interrupt; metadata blocks are zeroed at `start()` so a reused buffer cannot masquerade as this run | carried over deliberately: the endpoint's write pointer survives re-programming of `BUF_PTR_RANGE` (on hardware a run after a 30-frame player run began at slot 3), so a pointer-tracking receiver reports empty slots; the scan follows the data |
 | Frame number | 16-bit wire value | extended across wraparound to a monotonic 64-bit counter (`extended_frame_number_`) | downstream sees a monotonic counter |
 | Metadata decode | local parser only | `FrameMetadataInterfaceV1::decode` when the module publishes the service (every delivered frame carries the 48-byte HSB EOF block + zero padding), else the receiver's own reading of flags / frame_number / bytes_written (`PcieReceiverOp::compute`) | psn / crc / timestamps come from the shared decoder |
@@ -567,23 +655,27 @@ transport's data-channel service.
 
 ## 4. Driver delta vs `hsb_pcie/hololink_pcie_bringup/driver`
 
-The driver is built from its own tree, `hsb_pcie/driver/hololink_pcie_drv.c` (uapi
-`hsb_pcie/driver/include/hololink_pcie_uapi.h`); it is not part of this repository's build.
-The userspace copy `hololink_module/module/hsb_pcie/hololink_pcie_uapi.h` must stay
-byte-identical to it. It is a superset of the reference driver. **Existing ioctl numbers, structs, module parameters and
+The driver now lives in this tree at `src/ehsb/kmod/hololink_pcie_drv.c` (uapi
+`src/ehsb/kmod/include/hololink_pcie_uapi.h`, which the modules include from there:
+userspace keeps no copy), built by the top-level CMake
+as target `hololink_pcie_drv` into `<build>/ehsb/kmod/`. `hsb_pcie/driver/` keeps a copy for
+the emulator daemon build. It is a superset of the reference driver. **Existing ioctl numbers, structs, module parameters and
 semantics are unchanged:** `HL_PCIE_IOC_READ` 2, `HL_PCIE_IOC_WRITE` 3,
 `HL_PCIE_IOC_DMA_ALLOC` 4, `HL_PCIE_IOC_DMA_FREE` 5, `HL_PCIE_IOC_MSIX_INFO` 9 keep their
 numbers and argument structs; `keep_pci_enabled`, `skip_identity_check`,
-`require_identity_magic` and `expected_hsb_version` (default `HL_PCIE_REG_MAP_VERSION`
-0x2606, 0 accepts any live version) exist in both drivers with the same meaning. Additions:
+`require_identity_magic` and `expected_hsb_version` (the minimum map version to bind to, default
+`HL_PCIE_REG_MAP_VERSION` 0x2606 since the map is append-only; 0 accepts any live version) exist
+in both drivers with the same meaning. Additions:
 
 | Addition | Where | Behaviour |
 |---|---|---|
+| MSI-X vector layout (`HL_PCIE_MSIX_*` in the uapi header) | `hl_pcie_setup_irqs`; `hl_pcie_identity_info.num_msix_advertised` (took the first reserved word; 0 from an older driver), sysfs `msix_vectors_advertised` | the bitfile's layout is vector 0 control events, 1..7 reserved, `8 + 2n` / `9 + 2n` sensor interface n's RX / TX completions. The driver requests every vector the function advertises (`pci_msix_vec_count`, capped at 64) with `HL_PCIE_MSIX_MIN_VECTORS` = 10 (control events + sensor 0's pair) as the floor, instead of the former 33 (`32 + sensor` transmit convention). Getting fewer than advertised binds anyway and logs `MSI-X UNDER-ALLOCATED` with the last sensor interface that still has its pair; the per-vector ioctls reject vectors at or beyond the allocation with `-EINVAL`, so a receiver on a sensor above the cut fails at `start()`. Userspace mirrors the layout in `pcie_regs.hpp` (`msix_sif_rx_vector`, `msix_sif_tx_vector`, `msix_sifs_served`; `static_assert`ed against the uapi in `pcie_device_access.cpp`), `PcieHololink::check_msix_allocation()` logs the under-allocation at error level on every `start()` and throws when not even vector 0 exists, and `hololink_pcie_identity` prints both counts |
 | `HL_PCIE_IOC_DMABUF_IMPORT` (10, `struct hl_pcie_dmabuf`) / `HL_PCIE_IOC_DMABUF_RELEASE` (11) | `hl_pcie_ioctl_dmabuf_import` / `hl_pcie_dmabuf_check` | attaches a dma-buf fd to the PCI device and returns `iova`/`size`/`handle`. `hl_pcie_dmabuf_check` walks the sg list and requires every segment to start where the previous ended (**contiguity by adjacency**, not `nents == 1`: a VRAM export is chunked into hundreds of entries while describing one range) -> `-EOPNOTSUPP`; 128-byte alignment (`HL_PCIE_DMABUF_ALIGNMENT`) -> `-EINVAL`; any address above 4 GiB when `dma_address_bits <= 32` -> `-ERANGE`; straddling a 4 GiB boundary -> `-ERANGE`. Imports are owned by the fd and released on close |
 | `HL_PCIE_IOC_MSIX_WAIT` (12, `struct hl_pcie_msix_wait`) | `hl_pcie_ioctl_msix_wait`; per-vector `wait_queue_head_t` in `struct hl_pcie_vector`, `wake_up_interruptible` from `hl_pcie_irq_handler` | blocks until the vector's `count != last_count`; `timeout_ms = 0` polls, `HL_PCIE_MSIX_WAIT_FOREVER` blocks indefinitely; returns `-ETIMEDOUT` / `-ERESTARTSYS`; `irq_count` is reported even on timeout so the caller can resynchronize. **Side effect since the kernel-owned table:** waiting enables the vector for the calling fd as if by `MSIX_CTRL`, so a caller that only waits (the reference bring-up tree's Python player, which still writes the table itself) keeps receiving completions. `HL_PCIE_IOC_MSIX_INFO` with `reset_count != 0` does the same, for callers that poll `irq_count` instead of waiting |
 | Kernel-owned MSI-X table | `hl_pcie_setup_irqs`: `irq_set_status_flags(irq, IRQ_DISABLE_UNLAZY)` + `request_irq(..., IRQF_NO_AUTOEN, ...)` (fallback `disable_irq` after `request_irq` on kernels before 5.13); `hl_pcie_vector_enable` / `hl_pcie_vector_disable` under `hdev->lock`; `enable_refs` in `struct hl_pcie_vector`, `enabled_vectors` bitmap in `struct hl_pcie_file_ctx` | every vector starts disabled in both the kernel's shadow and the hardware; a vector is enabled while at least one fd holds it (an fd holds it at most once). The 0 -> 1 transition first rewrites the entry's `MESSAGE_ADDR_LO/HI` / `DATA` from `get_cached_msi_msg()` (the kernel's own values, so nothing disagrees) and then `enable_irq()`s, which performs the deferred startup / unmask; the 1 -> 0 transition `disable_irq()`s, which masks eagerly and waits for a running handler. `hl_pcie_mask_all_fpga_msix` still runs at probe (before MSI-X is enabled on the function) and at remove (after it is torn down), when the kernel holds no table state |
 | `HL_PCIE_IOC_MSIX_CTRL` (14, `_IOWR('H', 14, struct hl_pcie_msix_ctrl)`, 32 bytes, `BUILD_BUG_ON`) | `hl_pcie_ioctl_msix_ctrl` | `vector`, `enable` (0/1), `flags` and `reserved[4]` must be 0; out `enabled_refs` = fds holding the vector after the call. `-EINVAL` for a vector beyond `num_vectors`. Idempotent per fd |
-| `quiesce_on_release` (bool, default 1) | `hl_pcie_quiesce` from `hl_pcie_release` when the closing context owns DMA memory (`hl_pcie_ctx_owns_dma`) | writes `DP_PKT_VIP_MASK = 0` and flush-reads it, **before** unmapping/freeing. The driver's only unsolicited BAR0 write; set 0 to isolate |
+| `quiesce_on_release` (bool, default 1) | `hl_pcie_quiesce` from `hl_pcie_release` when the closing context owns DMA memory (`hl_pcie_ctx_owns_dma`) | writes `DP_PKT_VIP_MASK = 0` (the packetizer, which writes host memory) and `MEMRD_FETCH` host block 0's `SENSOR_MASK = 0`, `CTRL = 0` (the fetch engine, which reads a transmit ring) and flush-reads, **before** unmapping/freeing. The driver's only unsolicited BAR0 writes; set 0 to isolate |
+| `quiesce_settle_ms` (uint, default 100) | `hl_pcie_quiesce_settle` after the quiesce in `hl_pcie_release` and `hl_pcie_remove`, outside `hdev->lock`, before any free | the disarm gates the next frame, not the bytes in flight (the packetizer finishes its frame, an issued MemRd request completes), and the map has no DMA-idle status that is safe to read with the sensor stopped, so the driver sleeps this long before freeing what the engines could still be using; two frame periods at 30 fps with margin; 0 disables |
 | vector release on close | `hl_pcie_release_vectors` from `hl_pcie_release`, right after the quiesce and before any memory is freed; unconditional (it only touches IRQ state this fd created) | drops every vector hold of the closing fd (`disable_irq` when it was the last holder, which waits for a handler in flight), so a receiver that dies leaves its vector masked and no wakeup can reach reclaimed memory |
 | bootp publisher | `hl_pcie_bootp_work_fn` on one `DECLARE_DELAYED_WORK`, `hl_pcie_bootp_send` (`#if IS_ENABLED(CONFIG_INET)`), payload `include/hololink_pcie_bootp.h`; scheduled from probe, `cancel_delayed_work_sync` in remove (before any lock) and exit; `bootp_announce` (bool, default 1) | announces every bound, UUID-valid endpoint once per second on `lo` with `netif_rx()` -- `<packed BDF>:12268 -> 127.255.255.255:12267` (the loopback subnet broadcast, delivered to every `INADDR_ANY` socket on the port instead of the single sharer a unicast to `127.0.0.1` would pick; the IP source is the BDF packed as in `ciaddr`, so even raw listeners see one peer per endpoint), the local table's `broadcast 127.255.255.255 dev lo` route (`RTCF_BROADCAST|RTCF_LOCAL`) attached via `ip_route_output_key` + `skb_dst_set` so the martian filter passes with no sysctl; BDF in `ciaddr`, BDF-derived MAC in `chaddr`, HSB vendor extension v2 with the board UUID and `HSB_VER`. Section 2 |
 | `dma_address_bits` (uint, default 64) | `dma_set_mask_and_coherent(DMA_BIT_MASK(dma_address_bits))` at probe; gates the `-ERANGE` check above | 64 allows VRAM above 4 GiB; 32 for bitfiles that ignore `BUF_BASE_HI` (FIXED_MSB) and truncate |
@@ -601,7 +693,7 @@ ioctl number, so future fields go into `reserved[]`, never a resize):
 | 0 | `__u16 domain` | `pci_domain_nr` |
 | 2 | `__u8 bus` | bus number |
 | 3 | `__u8 devfn` | `PCI_DEVFN(slot, func)` |
-| 4 | `__u16 requester_id` | `(bus << 8) \| devfn`, what `PCIE_DP_REQUESTER_ID` takes |
+| 4 | `__u16 requester_id` | `(bus << 8) \| devfn`; the low half of the bootp `xid`. Not programmed into the endpoint: the FPGA takes it from enumeration |
 | 6 | `__u16 minor` | `N` of this `/dev/hololink_pcieN` |
 | 8 | `__u32 hsb_version` | `HSB_VER` as read at probe |
 | 12 | `__u32 hsb_date` | `HSB_DATE` as read at probe |
@@ -643,6 +735,12 @@ block; `post_reset_configuration()` is documented as the hook a transport subcla
 once the device is reachable again. `send_control` / `receive_control` were already
 virtual. No signature changed; existing callers are unaffected.
 
+For the control-event ring: the listener dispatch loop moved out of `async_event_thread()`
+into `protected: void dispatch_async_event(interrupt_active, interrupt_state, timestamp_s,
+timestamp_ns)` (the Ethernet thread calls it with the datagram's words, `PcieHololink` with
+the ring record's). `AsyncEventListener`, its six callbacks and `on_async_event()` are
+unchanged: no new virtual.
+
 ### `HololinkV1::create_backing()` (`hololink_module/module/core/hololink_default.{hpp,cpp}`)
 
 `HololinkV1::configure()` used to construct its private `LegacyHololinkAccess backing_`
@@ -651,7 +749,7 @@ std::shared_ptr<LegacyHololinkAccess> create_backing(const EnumerationMetadata&)
 default body is exactly the old inline construction. `PcieHololinkV1 : HololinkV1`
 (`pcie_hololink_v1.{hpp,cpp}`) overrides only this: it resolves the `/dev/hololink_pcieN`
 minor from `peer_ip` -- the BDF -- through sysfs (`resolve_minor` -> `pcie::minor_for_bdf`
-from the header-only `hololink_module/module/hsb_pcie/pcie_sysfs.hpp`; a `/dev/hololink_pcieN` or `/dev/hololink/by-bdf`
+from the header-only `hololink_module/module/core_pcie/pcie_sysfs.hpp`; a `/dev/hololink_pcieN` or `/dev/hololink/by-bdf`
 spelling is accepted too), reads `serial_number` and `pcie_backend` (`device` ->
 `PcieEndpoint`, `loopback` -> `LoopbackPcieEndpoint` with the minor from `pcie_minor` and the
 `peer_ip` BDF as its identity), builds a default `AddressPolicy` (software sequencer only),
@@ -661,44 +759,45 @@ ptp_synchronize/write_uint32/read_uint32/...` delegate to it unchanged and the v
 overrides do the PCIe work. The frozen V1 interfaces (`HololinkInterfaceV1` and siblings)
 are untouched: the extension point is on module_core's implementation class.
 
-`HsbPciePublisher` (`hsb_pcie_publisher.hpp`, `module_name()` = `"hsb_pcie"`) is an
+`HsbPciePublisher` (`module/core_pcie/hsb_pcie_publisher.hpp`; the board's subclass in its
+`module_entry.cpp` supplies `module_name()`, `"cpnxversa_100"` here) is an
 `HsbIpPublisher` that publishes `PcieHololinkV1` under the same ids the base uses for
 `HololinkV1` (`construct_hololink`), publishes `PcieChannelConfigurationV1`, publishes the
 PCIe data channel (next section), and gates enumeration as described in section 2.
 `module_entry.cpp` is hsb_lite's entry with this publisher.
 
-### Services the module publishes; the `hololink::hsb_pcie::headers` target
+### Services the module publishes; the `hololink::core_pcie::headers` target
 
 | Service | type_id(s) | instance_id | Where |
 |---|---|---|---|
 | `EnumerationInterfaceV1`, `FrameMetadataInterfaceV1`, `ChannelConfigurationInterfaceV1` (`PcieChannelConfigurationV1`) | canonical | `""` | `HsbIpPublisher::setup` / `publish_channel_configuration` |
 | `HololinkInterfaceV1` (`PcieHololinkV1`, IS-A `HololinkV1`) | `hololink.v1`, `hololink.module_core.v1` | `serial=<n>` | `construct_hololink` override |
 | `DataChannelInterfaceV1` anchor (`module_core::DataChannelV1`) | `data_channel.v1`, `data_channel.module_core.v1` | `serial=<n>;data_channel=<k>` | inherited `construct_data_channel` |
-| **`PcieDataChannelInterfaceV1`** (`PcieDataChannelV1`) | `pcie_data_channel.v1`, `pcie_data_channel.hsb_pcie.v1` | `serial=<n>;data_channel=<k>` | `construct_board_services` |
-| **`PcieReceiverInterfaceV1`** (`PcieReceiverV1`) | `pcie_receiver.v1`, `pcie_receiver.hsb_pcie.v1` | `serial=<n>;data_channel=<k>` | `construct_board_services` |
+| **`PcieDataChannelInterfaceV1`** (`PcieDataChannelV1`) | `pcie_data_channel.v1`, `pcie_data_channel.cpnxversa_100.v1` | `serial=<n>;data_channel=<k>` | `construct_board_services` |
+| **`PcieReceiverInterfaceV1`** (`PcieReceiverV1`) | `pcie_receiver.v1`, `pcie_receiver.cpnxversa_100.v1` | `serial=<n>;data_channel=<k>` | `construct_board_services` |
 | `I2cInterfaceV1`, `SequencerInterfaceV1`, `PtpPpsOutputInterfaceV1`, null `VsyncInterfaceV1` | canonical | canonical | inherited |
 | `RoceDataChannelInterfaceV1`, `LinuxDataChannelInterfaceV1`, `CoeDataChannelInterfaceV1`, `OscillatorInterfaceV1` | -- | -- | **declined** (warning, `false`) |
 
 `PcieDataChannelInterfaceV1` (`release_version = UNRELEASED`, so not yet in
 `hololink_module/INTERFACES.md`, which lists released interfaces only) is declared in the
 module-owned public header
-`hololink_module/module/hsb_pcie/include/hololink/module/hsb_pcie/pcie_data_channel.hpp`,
-together with `PcieReceiverAttachmentV1` (what a receiver hands the channel: ring geometry,
-requester id and vector; no MSI-X message, the table is the kernel's) and
+`hololink_module/module/core_pcie/include/hololink/module/core_pcie/pcie_data_channel.hpp`,
+together with `PcieReceiverAttachmentV1` (what a receiver hands the channel: ring geometry
+and vector; no MSI-X message, the table is the kernel's) and
 `PcieChannelDiagnostics` (whose MSI-X words are read-only diagnostics). The header ships through the INTERFACE target
-`hololink::hsb_pcie::headers` -- the pattern of `hololink::hsb_lite::headers`: an include
+`hololink::core_pcie::headers` -- the pattern of `hololink::hsb_lite::headers`: an include
 directory plus `hololink::module_headers`, no module `.so`, installed with the framework
-headers and exported as `hsb_pcie_headers`. It also carries `pcie_receiver.hpp`
-(`PcieReceiverInterfaceV1`, section 3). `hololink::hsb_pcie::core` links it `PUBLIC` (the
+headers and exported as `core_pcie::headers`. It also carries `pcie_receiver.hpp`
+(`PcieReceiverInterfaceV1`, section 3). `hololink::core_pcie::core` links it `PUBLIC` (the
 backing receiver implements the attachment), `hololink::operators` links it `PUBLIC` (the
 operator header names the channel and receiver types), the module example and
-`hololink_module_hsb_pcie_test` link it directly. It is the only PCIe target
+`hololink_module_cpnxversa_100_test` link it directly. It is the only PCIe target
 `hololink::operators` links: the receiver itself is in the module `.so`.
 
-Namespace: `hololink::module::hsb_pcie`, the module's own, so directory, namespace and module
-name coincide as they do for hsb_lite. The receive path's internals -- register map, sysfs, device access, geometry, the backing
+Namespace: `hololink::module::core_pcie`, so directory, namespace and CMake target prefix
+coincide as they do for hsb_lite. The receive path's internals -- register map, sysfs, device access, geometry, the backing
 `PcieReceiver` -- keep `hololink::module::pcie`, now private to the module directory
-(`hololink::hsb_pcie::abi_headers` / `::core`); `PcieReceiver` names the attachment interface
+(`hololink::core_pcie::abi_headers` / `::core`); `PcieReceiver` names the attachment interface
 fully qualified.
 
 Anchor arrangement: the transport-agnostic `DataChannelInterfaceV1` for a PCIe channel is
@@ -725,7 +824,7 @@ passed. Those TUs define `HsbIpPublisher::construct_roce_receiver` /
 `<cuda.h>`). Any `HsbIpPublisher` subclass built with `NO_RECEIVER_CONSTRUCTS` therefore has
 undefined vtable entries and **fails at `dlopen`**. `NO_RECEIVER_CONSTRUCTS` is only usable
 for a minimal, non-`HsbIpPublisher` module (the test stubs in `tests/CMakeLists.txt`). The
-`hsb_pcie` module keeps the injected TUs: `RoceReceiverV1` / `LinuxReceiverV1` remain
+`cpnxversa_100` module keeps the injected TUs: `RoceReceiverV1` / `LinuxReceiverV1` remain
 constructible in principle, but the data-channel services they would pair with are declined
 (next paragraph), so an Ethernet-style pipeline fails at the data-channel lookup, not at
 load.
@@ -754,7 +853,7 @@ because the metadata carries `data_plane`) is transport-agnostic and programs no
 
 ### The daemon-era path is gone
 
-Earlier on this branch a second PCIe path existed: an `hsb_pcie` emulator daemon fronting the
+Earlier on this branch a second PCIe path existed: an `cpnxversa_100` emulator daemon fronting the
 endpoint over UDP loopback, a `Hololink::PCIe` / `pcie_transaction` relay block in the core
 (`0x03000400`), a `src/hololink/operators/dma_receiver/` receiver, and the legacy
 `pcie_datagen_smoke` / `pcie_imx258_player` examples. All of it has been removed; the core is
@@ -766,18 +865,27 @@ the external point of comparison for register sequences.
 
 ### Hazards
 
-- **SYS_RST is forwarded, and on current bitfiles it kills the sensor receive path until
-  the FPGA is reconfigured.** `Hololink::reset()` -> `trigger_reset()` writes `0x04 <- 0x8`
+- **SYS_RST is forwarded; whether the design comes back from it is a board fact.**
+  `Hololink::reset()` -> `trigger_reset()` writes `0x04 <- 0x8`
   and the FPGA really resets under the driver: in-flight DMA stops, the MSI-X table
   entries, `PCIE_DP` words and I2C timing programmed by software must be assumed lost, and
-  BAR0 reads return 0 / all-ones until the design is back. The data generator, the DMA
+  BAR0 reads return 0 / all-ones until the design is back. On the CertusPro-NX Versa
+  bitfiles the data generator, the DMA
   engine and MSI-X all recover; the CSI receive block does not (`PACK_SIF_TVLD_STAT` stays
   0 with the sensor emitting), presumably because its initialization runs only at bitfile
   load. Observed on an AGX Orin, bitfile `0x5c694fdc`, where one resetting run left the
-  reference player capturing nothing too until the board was reloaded. So on this transport
+  reference player capturing nothing too until the board was reloaded. So on that board
   `reset()` means "reload the design afterwards"; the examples default to not calling it,
   `PcieHololink::reset()` warns whenever it is called, and no reference PCIe flow writes the
-  bit. `PcieHololink::reset()` handles
+  bit. The MitySOM-A5E `0x2611` image comes back whole (re-identifies and streams), and a
+  design that is *never* reset keeps the previous run's packetizer state: oversize
+  "unsync" first frames that run past their slot, stale writes into another process's
+  ring (the FPGA engineer's finding, 2026-11-12). That board therefore takes the Ethernet
+  bring-up: `PcieBoardOptions::sys_rst_at_bringup` (the `HOLOLINK_PCIE_SYS_RST_AT_BRINGUP`
+  compile definition `module/mitysom_a5` sets) makes `PcieHololink::start()` pulse `SYS_RST`
+  and wait for the live identity before it programs anything, but only when
+  `DP_PKT_VIP_MASK` reads 0 -- a set bit is another process streaming, whose stream the
+  reset would cut. `cpnxversa_100` keeps the default (off). `PcieHololink::reset()` handles
   the control side (live re-identify, I2C timing, `SW_SEN_RST` release,
   `post_reset_configuration()`), but a
   running receiver must be detached (`PcieDataChannelInterfaceV1::detach_receiver()`) and
@@ -788,20 +896,134 @@ the external point of comparison for register sequences.
   `arm-smmu`, AER and DPC events around a reset. <!-- codespell:ignore aer -->
 - **VP / PCIE_DP overlap at `0x1000 + 0x40*n`.** On Ethernet the SDK's `DataChannel`
   programs this block as a RoCE descriptor (QP, RKEY, host MAC/IP/UDP); on this FPGA the
-  same words are `PCIE_DP_BUF_BASE_HI`, `REQUESTER_ID`, `BUF_INC`, `BUF_START`, `BUF_LEN`,
+  same words are `PCIE_DP_BUF_BASE_HI`, a reserved word, `BUF_INC`, `BUF_START`, `BUF_LEN`,
   `METADATA_CTRL`, `BUF_PTR_RANGE`. The block is `ForwardIdentity`, so an Ethernet
   `DataChannel` configure would program a live DMA destination with garbage. Only
   `PcieDataChannelV1` may write there (the Ethernet channels are declined, section 5); the
   `DataChannelV1` anchor programs nothing.
-- **`DP_PKT_VIP_MASK` is one word for both sensors, now read-modify-written.**
+- **`DP_PKT_VIP_MASK` is one word for every sensor, now read-modify-written.**
   `PcieDataChannelV1::arm()` / `disarm()`, the quiesce inside `attach_receiver()` and
   `detach_receiver()` all
   touch only their sensor's bit through `or_uint32` / `and_uint32`. The module serializes the
   read and the write, but nothing else may write the whole word: the driver's
   `quiesce_on_release` still writes `VIP_MASK = 0` when the closing fd owns DMA memory (it
-  stops *both* sensors -- intended, that process is going away), and an Ethernet
-  `DataChannel` configure would as well (disabled on this module, section 5).
-- **The MSI-X table is the kernel's.** Nothing in userspace writes `0x8000-0x83FF`: the
+  stops *every* sensor -- intended for one process going away, but it also stops every
+  sibling *process* streaming from the same endpoint, so two processes on one endpoint
+  need `quiesce_on_release=0`), and an Ethernet
+  `DataChannel` configure would as well (disabled on this module, section 5). The disarm
+  is always issued, idempotently, and before the receiver's fd closes
+  (`detach_receiver()` precedes `close()` in the operator).
+- **An endpoint reset behind the driver refuses every BAR0 access, and on Tegra each one is
+  a kernel warning.** A link drop or an FPGA reload puts the function's configuration space
+  back to power-on values (`Mem-`, `BusMaster-`, BARs unprogrammed) with no event the kernel
+  acts on; the driver stays bound and its once-a-second UUID re-read then raised one
+  `tegra234-cbb` `DECODE_ERR` WARN a second (IGX Thor, the Versa endpoint, idle, 2026-11-17;
+  what reset it is not known). The driver now asks the function, through configuration
+  space, when a BAR0 access goes wrong the way a refused one would (the UUID turning
+  invalid, a word of all ones, a failed PTP handshake) and on teardown, and marks the
+  endpoint lost: no BAR0 access, no bootp announcement, `-EIO` from the register,
+  vector-enable and PTP paths. It adds no access to a healthy endpoint's register paths.
+  Lost is not permanent: once a second the driver asks again, with configuration reads
+  only, and uses the endpoint again when memory decoding, BAR0 and MSI-X are back (the
+  kernel's error recovery, or a restore by hand); remove and rescan is the other way back
+  (`src/ehsb/kmod/README.md`, "An endpoint that was reset").
+- **A read of a BAR0 address the image does not implement can take the whole port down.**
+  The endpoint answers such a read with an error completion (the host logs a correctable
+  `NonFatalErr` from the endpoint and, on Tegra, a bus `DECODE_ERR`), and occasionally not at
+  all: the root port then reports a completion timeout and DPC removes every device under
+  it -- on the bench both Hololink endpoints and the ConnectX NIC -- until a reboot. It
+  happened on 2026-10-21 with a removed MemRd register and on 2026-11-16 with the DisplayPort
+  example, which looked for an optional block (the IGX Tellar display monitor at `0xFF000`,
+  absent on the MitySOM-A5E image) three times a run; about a hundred such reads in a day
+  went by as error completions before one timed out. Never discover an optional block by
+  reading it: decide from the board, the bitstream version or a capability the image
+  documents. A correctable `NonFatalErr` from the endpoint in `dmesg` is the sign that some
+  code is doing this, or of the hazard above; the endpoint's `UESta` (`sudo lspci -vvv`)
+  tells them apart: `UnsupReq` here, `UnxCmplt` there.
+- **A disarm right behind the device stop can break the endpoint's link (temporary
+  workaround).** On the MitySOM-A5E image `0x2611`, clearing a sensor's `DP_PKT_VIP_MASK`
+  bit about a millisecond after the camera's I2C standby (or with the camera still
+  streaming) has ended in Bad TLPs from the endpoint, a completion timeout on the next
+  read and DPC containment of the root port; the board then needs a power cycle. About 1
+  in 140 four-sensor stop/start cycles. The cause inside the design is not confirmed; the
+  working hypothesis is the stopped sensor's packets still in flight. `PcieReceiverOp::
+  stop_receiver()` therefore sleeps `DEVICE_STOP_TO_DISARM_SETTLE` (100 ms; 50 ms at 60 fps
+  was the value tested) between the device stop and `detach_receiver()`. It is a
+  workaround to remove once the design makes the clear safe at any time. Not covered: a
+  caller that detaches the channel without the operator, and a process killed while
+  streaming -- the driver's `quiesce_on_release` then clears every bit with the sensors
+  still running.
+- **The disarm gates the next frame, not the bytes in flight (teardown).** Clearing the
+  VIP bit stops the packetizer from *starting* another frame; the frame it is on finishes,
+  and a sensor put in standby scans out the frame it is on too. With nothing between the
+  disarm and `DMABUF_RELEASE` / `DMA_FREE`, the rest of that frame lands on an IOVA that no
+  longer exists: `arm-smmu-v3 ... event 0x10` plus a `tegra-mc EMEM address decode error`
+  storm, four times in a day of single-camera runs on the MitySOM-A5E, two host hangs
+  among them. `PcieReceiver::close()` therefore, after the monitor has left and before the
+  vector is disabled and the mapping released: (1) **drains** -- one `MSIX_WAIT` on the
+  sensor's vector for a completion past the monitor's last count (a frame's data writes
+  are ordered before its interrupt), bounded by two frame periods as the monitor measured
+  them between completions (clamped to 40..2000 ms, 100 ms unmeasured) plus a 2 ms margin;
+  immediate when the frame had already ended; (2) **watches** -- the drain cannot see a
+  writer that did not stop (a previous holder's stream the reset never cleared, a sensor
+  that ignored its standby, a neighbour's oversize frame sweeping through this ring, and
+  `PACK_CTRL` cannot be asked, see the next bullet): a 64-byte canary over the start of
+  every slot window not among the two most recently delivered (a consumer may still hold
+  those; only their blocks are watched), a snapshot of every metadata block, one interval,
+  compare; a dirty round repeats with fresh canaries, up to 8 rounds. The sample is enough
+  because the interval is two frame periods: a stream that has not stopped ends a frame
+  (rewriting a block) and starts the next (overwriting a canary) inside it, wherever its
+  write position was. (3) a ring still
+  dirty at the cap, one the watch could not read (no CUDA context, a failed copy: a watch
+  that did not run has shown nothing), and any ring whose channel did not confirm the
+  disarm (`detach_receiver()` failed: `close_keeping_ring()`, no drain and no watch, since
+  an armed endpoint can start a frame at any time) is **held**: the vector is disabled, but `release()` is not called and
+  the device handle (and, for an endpoint-allocated ring, the `HostCoherentBuffer` owner)
+  is parked in a process-lifetime list, so the writer keeps landing in memory that exists
+  -- the IOMMU domain is the *device's*, so a stale writer reaches any mapping on the
+  endpoint, this process's or another's, and a held ring is the only sacrificial target
+  the host has; the driver reclaims it at process exit. `PcieReceiverInterfaceV1::held()`
+  reports it and `PcieReceiverOp` then keeps its `ReceiverMemoryDescriptor` alive too. Cost:
+  nothing on the frame path; one interval per quiet teardown. `HOLOLINK_PCIE_RX_DRAIN_MS` /
+  `HOLOLINK_PCIE_RX_WATCH_MS` override the bounds (0 skips); `set_teardown_timing()` for
+  tests. Both steps are skipped when the vector was never enabled (nothing was armed).
+  The canaries are a write into the ring, which sets the lifetime of a delivered frame: a
+  frame is a slot, not a copy, and its bytes are the consumer's until the endpoint comes
+  round to that slot again and no longer than `close()`, which leaves only the two most
+  recently delivered slots untouched. `frame_buffer_owner()` keeps the memory mapped past
+  `close()`, not a frame's content. A consumer that needs a frame longer copies it out
+  (`PcieReceiverOp` does: it copies each slot into a pool tensor before emitting it);
+  one that holds on to ring memory across `close()` reads canary bytes. This is
+  deliberate: a watch that only read would miss an endpoint rewriting the same bytes.
+- **Never read the packetizer status with the camera stopped.** `PACK_CTRL`,
+  `PACK_SIF_TVLD_STAT` and `PACK_PSN_STAT` (`0x10000 + 0x200 * n`) are in the sensor
+  interface's clock domain. On the MitySOM-A5E that clock is the MIPI D-PHY's, derived from
+  the camera's: a read with the camera stopped has no clock behind it, the TLP times out,
+  DPC fires at the root port and the whole `0004` hierarchy (NIC, Versa, MitySOM) is gone
+  until reboot, with a CBB decode-error storm from anything still polling the dead BARs
+  (2026-11-12 13:06). Some boards run the packetizer from a constant clock, so it is not
+  generally safe either way, and an unimplemented block (a single-sensor bitfile's sensor
+  1) is the same hazard. `PcieDataChannelV1::diagnostics()` reads the three words only
+  under `HOLOLINK_PCIE_PACKETIZER_STATUS_READABLE` (a board module's statement that its
+  packetizer is clocked independently of the sensor; default 0, set by neither module) and
+  reports `pack_status_valid`; nothing reads them from a stop path.
+- **An "unsync" frame runs past its window and dirties the neighbours' blocks.** First
+  frames after a stream-on have been seen with `flags` bit 0 and `bytes_written` of 5 to 9
+  frames (or `2^33 - 7` frames, a wrapped counter): the endpoint writes on past the slot
+  over the following slots' metadata blocks (wrapping within the ring) and past the ring
+  end (IOMMU faults at exactly ring base + ring size). It then writes only the 48-byte head
+  of each later block, so pixel bytes left in the padding (`0x30..0x7F`) make every later
+  frame in those slots "written but not parsed" and the camera goes silent for the run.
+  `PcieReceiver` clears the *padding*, never the head: reactively (a scan that finds
+  unparsed written blocks and nothing deliverable zeroes their padding and re-scans at once,
+  so the frame whose head is there is delivered without a miss -- `padding_cleared`) and
+  ahead of time (a delivered frame with `bytes_written` beyond its window covered the
+  blocks under it; their padding is cleared before the next completion -- `oversize_frames`).
+  A block whose head is pixel data and whose padding was cleared would parse with a random
+  frame number; `consider_candidate()` rejects a `flags` word with any of its upper 16 bits
+  set, which the endpoint never writes. A first frame that is merely short (`unsync`, a few
+  KiB under the window) is harmless and delivered as any other.
+- **The MSI-X table is the kernel's.** Nothing in userspace writes `0x8000-0x847F`: the
   receiver enables and disables its vector through `HL_PCIE_IOC_MSIX_CTRL`, the driver does
   it with `enable_irq()` / `disable_irq()`, and the channel only reads the entry back for
   `diagnostics()`. Two consequences to keep in mind. A receiver that still writes the table
@@ -831,9 +1053,9 @@ the external point of comparison for register sequences.
   (the second attach silently changes the first's TLP size otherwise).
 - **PTP and VSYNC are shadowed on the module path.** `ptp_synchronize()` returns immediately
   because `0x188` reads `0xF`. The endpoint's time base is not the SDK's Ethernet PTP words
-  (whose addresses collide with the `bar_ptp` block) but the kernel driver's opt-in PTP
-  support: `ptp_clock=1` registers `/dev/ptpN` for phc2sys and `bootp_ptp=1` snapshots the
-  clock into every announcement (the driver tree's README, "PTP: clock and time sync").
+  (whose addresses collide with the `bar_ptp` block) but the kernel driver's PTP
+  support: `ptp_clock` (on by default) registers `/dev/ptpN` for phc2sys and the opt-in `bootp_ptp=1` snapshots the
+  clock into every announcement (`src/ehsb/kmod/README.md`, "PTP: clock and time sync").
   Frame timestamps decoded from the metadata block (`timestamp_s/ns`, `metadata_s/ns`) come
   from that same FPGA timer, so once phc2sys has converged they are directly comparable with
   `received_s/ns`, which are host `CLOCK_REALTIME`. Writes to `0x70000000+` succeed silently
@@ -848,7 +1070,7 @@ the external point of comparison for register sequences.
   -- seen on an AGX Orin as "could not open PCIe endpoint" right after a successful
   listing. All three open sites (`PcieEndpoint`, `PcieDeviceAccess`, the enumerator)
   now diagnose the errno through `pcie::device_node_open_error()` and name the udev rule
-  (the driver tree's README, "Device node permissions"). BAR0 mmap of
+  (`src/ehsb/kmod/README.md`, "Device node permissions"). BAR0 mmap of
   `/sys/bus/pci/devices/<bdf>/resource0` needs write access to that sysfs file (normally
   root); `PcieEndpoint::map_bar0()` falls back to the 32-bit ioctls otherwise (correct,
   slower).
@@ -888,21 +1110,21 @@ the external point of comparison for register sequences.
 
 | Test | Covers |
 |---|---|
-| `hololink_module_hsb_pcie_policy_test` | `AddressPolicy` over `LoopbackPcieEndpoint`: identity forward incl. `0x04`, I2C/SPI alias rebase, CLK_CNT hook -> 75 (60 MHz), reject ranges / default action, misaligned address, a closed endpoint -> `RESPONSE_ERROR_GENERAL`, PTP constant, shadowed host words, CTRL_EVT / APB RAM shadowed and `0x22C` arms the trigger; `ApbSequencer`: program execution, embedded alias reaches BAR0, POLL across a command-word boundary, POLL timeout per `APB_TIMEOUT`, direct dispatch arms / fire drains, self-re-arm not re-entered, FSM_ERROR on bad opcode / unprogrammed vector |
-| `hololink_module_hsb_pcie_hololink_test` | `PcieHololink` over loopback: `start()` opens no fds and runs `configure_hsb`, scalar/batched/block access, `and_uint32`/`or_uint32`; the seam's batch semantics (empty batch no-op, misaligned address throws before dispatch, a batch stops at a rejected pair keeping earlier writes and names the pair, block read order / rejected range, endpoint failure -> `RESPONSE_ERROR_GENERAL`, `retry` flag irrelevant, four threads serialized by `access_mutex_`), the sequencer trigger contract through the public API (`APB_TIMEOUT` queued after `SW_EVENT` in one batch bounds that run, the trigger fires after the pair loop even when a later pair fails, repeated `SW_EVENT` in one batch runs once), `send_control` / `receive_control` throw, `reset()` re-identifies / rejects a mismatch / waits / times out; `start()` releases a held `SW_SEN_RST` keeping unrelated bits and `reset()` re-releases it after a modelled `SYS_RST` zeroes it (`DesignResetEndpoint`), failed `start()` cleanup, stop-restart, destruction order |
-| `hololink_module_hsb_pcie_test` | loads the `.so` through `Adapter::enumerate` with `peer_ip=0000:00:00.0` (the BDF), `mac_id=00:00:00:00:00:00`, `pcie_minor=0`, `pcie_backend=loopback`: `module_name`, `use_sensor(1)` -> `vp_address 0x1040` / `pcie_vector 1`, sensor 2 rejected, `HololinkInterfaceV1` `start()` + `read_uint32({0x80}) == 0x2606`, `I2cInterfaceV1` fetch, RoCE data channel declined, the removed APB engine-selection key tolerated; declined: an IPv4 peer with no (or a malformed) `client_ip_address` even with `transport=pcie`, and a `/dev/hololink_pcie0` peer without `transport=pcie`; accepted: a BDF peer without `mac_id`, a `/dev/hololink_pcie0` peer with `transport=pcie`, and the kernel-bootp shape (`KernelBootpAnnouncementIsRestoredToTheBdf`: `peer_ip=127.0.0.1` + `client_ip_address=0.5.1.0` -> `peer_ip=0005:01:00.0`, `serial_number=pcie-0005:01:00.0`, `pcie_source_ip`, a working loopback Hololink behind it). **`PcieDataChannelInterfaceV1`** (`PcieDataChannelProgramsAndArmsPerSensor`): channels for sensor 0 and 1 resolve per key with `sensor` / `vector` / `vp_mask` from the metadata, a `FakeAttachment` (iova `0x2800e00000`, window `0x278F80`, 3 buffers, requester `0x0600`, MSI-X `{0xFEE00000, 0x4021}`) attached with `chunk_pages=2` reads back through `hololink->read_uint32` as the PCIE_DP words at `0x1000 + 0x40*sensor`, `DP_PKT_LEN=2`, the MSI-X entry `0x8000 + 0x10*sensor` (address, data, unmasked), `VIP_MASK` `0x1 -> 0x3` after both attach, `0x1` after sensor 1 detaches (its entry re-masked, sensor 0's untouched), `0x0` after both; wrong-vector and `chunk_pages=256` attachments rejected before any write, double attach rejected, `arm()` refused when detached, `disarm()` / `arm()` toggle one bit, `diagnostics()` returns the programmed values, re-attach after detach works |
+| `hololink_module_cpnxversa_100_policy_test` | `AddressPolicy` over `LoopbackPcieEndpoint`: identity forward incl. `0x04`, I2C/SPI alias rebase, CLK_CNT hook -> 75 (60 MHz), reject ranges / default action, misaligned address, a closed endpoint -> `RESPONSE_ERROR_GENERAL`, PTP constant, shadowed host words, CTRL_EVT / APB RAM shadowed and `0x22C` arms the trigger; `ApbSequencer`: program execution, embedded alias reaches BAR0, POLL across a command-word boundary, POLL timeout per `APB_TIMEOUT`, direct dispatch arms / fire drains, self-re-arm not re-entered, FSM_ERROR on bad opcode / unprogrammed vector |
+| `hololink_module_cpnxversa_100_hololink_test` | `PcieHololink` over loopback: `start()` opens no fds and runs `configure_hsb`, scalar/batched/block access, `and_uint32`/`or_uint32`; the seam's batch semantics (empty batch no-op, misaligned address throws before dispatch, a batch stops at a rejected pair keeping earlier writes and names the pair, block read order / rejected range, endpoint failure -> `RESPONSE_ERROR_GENERAL`, `retry` flag irrelevant, four threads serialized by `access_mutex_`), the sequencer trigger contract through the public API (`APB_TIMEOUT` queued after `SW_EVENT` in one batch bounds that run, the trigger fires after the pair loop even when a later pair fails, repeated `SW_EVENT` in one batch runs once), `send_control` / `receive_control` throw, `reset()` re-identifies / rejects a mismatch / waits / times out; `start()` releases a held `SW_SEN_RST` keeping unrelated bits and `reset()` re-releases it after a modelled `SYS_RST` zeroes it (`DesignResetEndpoint`), failed `start()` cleanup, stop-restart, destruction order; the MSI-X allocation check (full / cut at 10 / none); **the control-event ring** (`start()` arms it -- ring words, vector 0 enabled, one DMA region -- and `stop()` disarms and frees it; a raised GPIO0 / SIF frame-end / burst of three reaches the control-event observer and the dedicated callbacks with the record's words and is acknowledged and its slot zeroed; synchronization to the oldest record when the FPGA's pointer starts at slot 30 and the wrap after it; a software event toggled on the endpoint is recorded on both edges without running the SW_EVENT program; a hardware event whose `APB_INTERRUPT_EN` bit is set runs its `APB_RAM[event]` program before the listeners hear it; `reset()` re-arms the same ring; no vector 0 -> `start()` throws with nothing allocated) |
+| `hololink_module_cpnxversa_100_test` | loads the `.so` through `Adapter::enumerate` with `peer_ip=0000:00:00.0` (the BDF), `mac_id=00:00:00:00:00:00`, `pcie_minor=0`, `pcie_backend=loopback`: `module_name`, `use_sensor(1)` -> `vp_address 0x1040` / `pcie_vector 10`, sensor 2 rejected, `HololinkInterfaceV1` `start()` + `read_uint32({0x80}) == 0x2606`, `I2cInterfaceV1` fetch, RoCE data channel declined, the removed APB engine-selection key tolerated; declined: an IPv4 peer with no (or a malformed) `client_ip_address` even with `transport=pcie`, and a `/dev/hololink_pcie0` peer without `transport=pcie`; accepted: a BDF peer without `mac_id`, a `/dev/hololink_pcie0` peer with `transport=pcie`, and the kernel-bootp shape (`KernelBootpAnnouncementIsRestoredToTheBdf`: `peer_ip=127.0.0.1` + `client_ip_address=0.5.1.0` -> `peer_ip=0005:01:00.0`, `serial_number=pcie-0005:01:00.0`, `pcie_source_ip`, a working loopback Hololink behind it). **`PcieDataChannelInterfaceV1`** (`PcieDataChannelProgramsAndArmsPerSensor`): channels for sensor 0 and 1 resolve per key with `sensor` / `vector` / `vp_mask` from the metadata, a `FakeAttachment` (iova `0x2800e00000`, window `0x278F80`, 3 buffers, MSI-X `{0xFEE00000, 0x4021}`) attached with `chunk_pages=2` reads back through `hololink->read_uint32` as the PCIE_DP words at `0x1000 + 0x40*sensor`, `DP_PKT_LEN=2`, the MSI-X entry `0x8000 + 0x10*sensor` (address, data, unmasked), `VIP_MASK` `0x1 -> 0x3` after both attach, `0x1` after sensor 1 detaches (its entry re-masked, sensor 0's untouched), `0x0` after both; wrong-vector and `chunk_pages=256` attachments rejected before any write, double attach rejected, `arm()` refused when detached, `disarm()` / `arm()` toggle one bit, `diagnostics()` returns the programmed values, re-attach after detach works |
 | `hololink_module_pcie_enumerator_test` | `uuid_to_text` / `uuid_from_text` round trip, `scan_pcie_devices` against a fake sysfs tree (BDF from attribute and from the `device` link, broken entries skipped), `minor_for_bdf` / `device_node_for_bdf` over the `/sys/bus/pci/devices/<bdf>/hololink_pcie/` fast path and the class-walk fallback, `bdf_for_peer` for the BDF / node / `by-bdf` alias spellings, device helpers fail cleanly without a node |
-| `hololink_module_pcie_bootp_test` | the kernel driver's announcement without a kernel: `hl_pcie_bootp_fill` from the mirrored header yields the 300-byte wire layout (every offset asserted), `dotted_quad_to_u32` / `bdf32_to_string` round-trip; the payload sent over loopback to the Adapter's `INADDR_ANY` listener as the driver sends it -- broadcast to `127.255.255.255` with `SO_BROADCAST` -- parses raw to `peer_ip = 127.0.0.1` (the test's userspace sender; the driver sources from the packed BDF, which userspace cannot), `client_ip_address = 0.5.1.0`, `mac_id = 02:50:00:05:01:00`, `transaction_id`, `fpga_uuid`, `hsb_ip_version 0x2606`, `enum_version 2`, `serial_number` hex, `interface = lo`; and through the real `hsb_pcie` `.so` `wait_for_channel("0005:01:00.0")` resolves with `peer_ip`, `pcie_bdf`, `pcie_source_ip`, `serial_number = pcie-<bdf>`, `transport` restored |
-| `hololink_module_pcie_receiver_test` | `device_node_from_metadata` (peer_ip -> node, every rejection named), slot-layout parity with the legacy path, `RxRingLayout::validate()` / `validate_buffer()` limits (buffer count, frame size, alignment, 4 GiB straddle), the HSB metadata block decoded and a written block with non-zero padding refused, `PcieReceiver` against a fake `PcieDeviceAccessInterface` (no `HololinkInterfaceV1` anywhere): `start()` imports, reads `MSIX_INFO` for the sensor's vector with `reset_count` and baselines `wait_frame`; the `PcieReceiverAttachmentV1` values (`iova`, `window_bytes`, `buf_inc_pages`, `num_buffers`, `requester_id` from the identity, `vector`, `msix_message`, `disable_metadata`); `start()` enables the vector through `msix_ctrl` after the baseline and `close()` disables it once before releasing the mapping; a driver answering `UNSUPPORTED` (no `HL_PCIE_IOC_MSIX_CTRL`) fails `start()` with the mapping released; a vector held by another fd is still released; `start()` fails cleanly (mapping released) on a too-small or misaligned buffer, a vector beyond the allocation or MSI-X disabled; start/stop/close (a parked `get_next_frame()` is woken by `close()`; `stop()` keeps the mapping and `close()` waits for the monitor before releasing it) and accounting (`{0,1,2,0}` slots, batched completions -> dropped, frame-number wraparound); a frame-counter restart (frame 5 after 30000) is rejected as older for 8 completions and then delivered by the resynchronization, with the already-delivered block still withheld; `PcieReceiverOp` construct + `compose_graph`, missing `peer_ip` error, unbound-BDF error naming the BDF, literal node accepted (when operators are built) |
+| `hololink_module_pcie_bootp_test` | the kernel driver's announcement without a kernel: `hl_pcie_bootp_fill` from the driver's header yields the 300-byte wire layout (every offset asserted), `dotted_quad_to_u32` / `bdf32_to_string` round-trip; the payload sent over loopback to the Adapter's `INADDR_ANY` listener as the driver sends it -- broadcast to `127.255.255.255` with `SO_BROADCAST` -- parses raw to `peer_ip = 127.0.0.1` (the test's userspace sender; the driver sources from the packed BDF, which userspace cannot), `client_ip_address = 0.5.1.0`, `mac_id = 02:50:00:05:01:00`, `transaction_id`, `fpga_uuid`, `hsb_ip_version 0x2606`, `enum_version 2`, `serial_number` hex, `interface = lo`; and through the real `cpnxversa_100` `.so` `wait_for_channel("0005:01:00.0")` resolves with `peer_ip`, `pcie_bdf`, `pcie_source_ip`, `serial_number = pcie-<bdf>`, `transport` restored |
+| `hololink_module_pcie_receiver_test` | `device_node_from_metadata` (peer_ip -> node, every rejection named), slot-layout parity with the legacy path, `RxRingLayout::validate()` / `validate_buffer()` limits (buffer count, frame size, alignment, 4 GiB straddle), the HSB metadata block decoded and a written block with non-zero padding refused, `PcieReceiver` against a fake `PcieDeviceAccessInterface` (no `HololinkInterfaceV1` anywhere): `start()` imports, reads `MSIX_INFO` for the sensor's vector with `reset_count` and baselines `wait_frame`; the `PcieReceiverAttachmentV1` values (`iova`, `window_bytes`, `buf_inc_pages`, `num_buffers`, `vector`, `msix_message`, `disable_metadata`); `start()` enables the vector through `msix_ctrl` after the baseline and `close()` disables it once before releasing the mapping; a driver answering `UNSUPPORTED` (no `HL_PCIE_IOC_MSIX_CTRL`) fails `start()` with the mapping released; a vector held by another fd is still released; `start()` fails cleanly (mapping released) on a too-small or misaligned buffer, a vector beyond the allocation or MSI-X disabled; start/stop/close (a parked `get_next_frame()` is woken by `close()`; `stop()` keeps the mapping and `close()` waits for the monitor before releasing it) and accounting (`{0,1,2,0}` slots, batched completions -> dropped, frame-number wraparound); a frame-counter restart (frame 5 after 30000) is rejected as older for 8 completions and then delivered by the resynchronization, with the already-delivered block still withheld; the host-coherent ring read in place with no CUDA (`EndpointAllocatedRingIsReadInPlaceWithoutCuda`); with a GPU (skipped without one): the scan kernel agrees with `parse_rx_metadata` on every block kind over a 4096-slot ring (`MetadataScanKernelMatchesTheCpuParser`) and the stock receiver finds frames in a pinned ring through the kernel (`EndpointAllocatedRingIsScannedOnTheDevice`); `PcieReceiverOp` construct + `compose_graph`, missing `peer_ip` error, unbound-BDF error naming the BDF, literal node accepted (when operators are built) |
 | `hololink_module_imx258_test` | IMX258 constants, frame-format table, register-table invariants (49 fps table, 60 fps differs only at `0x0307`), CSI-converter geometry (start byte 640, 2400-byte lines) |
 
 ```bash
-ctest --test-dir <build> -R 'hololink_module_(hsb_pcie|pcie_enumerator|pcie_receiver|imx258)' --output-on-failure
+ctest --test-dir <build> -R 'hololink_module_(cpnxversa_100|pcie_enumerator|pcie_receiver|imx258)' --output-on-failure
 ```
 
 ### Hardware test (ctest, opt-in)
 
-`hololink_module_hsb_pcie_hardware_test` runs `PcieHololink` over the real `PcieEndpoint`
+`hololink_module_cpnxversa_100_hardware_test` runs `PcieHololink` over the real `PcieEndpoint`
 through the bound driver. It skips (ctest "Not Run (Skipped)") unless `HOLOLINK` names the
 board the way the players' `--hololink` does -- the BDF, or a `/dev/hololink_pcieN` /
 `/dev/hololink/by-bdf/<bdf>` spelling; a value that is not a PCIe endpoint (an Ethernet
@@ -911,12 +1133,12 @@ read/write access to `/dev/hololink_pcieN` (group `hololink`, or root) and never
 `SYS_RST`:
 
 ```bash
-HOLOLINK=0004:06:00.0 ctest --test-dir <build> -R hsb_pcie_hardware -V
+HOLOLINK=0004:06:00.0 ctest --test-dir <build> -R cpnxversa_100_hardware -V
 ```
 
 | Test | Covers |
 |---|---|
-| `hololink_module_hsb_pcie_hardware_test` | `start()` identifies the design through the seam (`HSB_VER` scalar and block reads agree with the driver's identity, the UUID registers match, the I2C timing `start()` wrote reads back from the real block, `configure_hsb()`'s Ethernet-only words stayed host-side) and prints the mean cost of one scalar read; `GLB_SCRATCH` round-trips through scalar, batched, `and_uint32`/`or_uint32` and block access (restored afterwards) while a rejected HSB range still throws; four threads of scalar + block reads are serialized on the endpoint; one I2C read of the IMX258 model ID (`0x0258`) runs the software-sequencer path against the board's I2C block -- a NAK (no sensor on the bus) is reported as a skip, since the path still ran |
+| `hololink_module_cpnxversa_100_hardware_test` | `start()` identifies the design through the seam (`HSB_VER` scalar and block reads agree with the driver's identity, the UUID registers match, the I2C timing `start()` wrote reads back from the real block, `configure_hsb()`'s Ethernet-only words stayed host-side) and prints the mean cost of one scalar read; `GLB_SCRATCH` round-trips through scalar, batched, `and_uint32`/`or_uint32` and block access (restored afterwards) while a rejected HSB range still throws; four threads of scalar + block reads are serialized on the endpoint; one I2C read of the IMX258 model ID (`0x0258`) runs the software-sequencer path against the board's I2C block -- a NAK (no sensor on the bus) is reported as a skip, since the path still ran; **control events over MSI-X vector 0**: `RISING` / `FALLING` select the software event through the seam, 40 toggles of `CTRL_EVT_SW_EVENT` written on the endpoint each come back through the ring as one record at the control-event observer with the right level and a non-decreasing FPGA timestamp, every one acknowledged, and the mean write-to-callback latency is printed |
 
 ## 7. Change summary and compatibility
 
@@ -928,9 +1150,11 @@ broken. Sections 1-6 hold the detail; this one only points at them.
 
 ### 7.1 Footprint
 
-Everything under `hololink_module/module/hsb_pcie/` (the receiver service and its backing, the
-device access, the enumeration helpers and the kernel ABI mirrors included; `hololink_module/host/`
-has no transport directory, and `host/src` / `host/include` carry no PCIe code),
+Everything under `hololink_module/module/core_pcie/` (the control plane, the data channel, the
+device access and the enumeration helpers), the kernel ABI headers in
+`src/ehsb/kmod/include/`, the module entry in
+`hololink_module/module/cpnxversa_100/`, the data paths' sources in `hololink_module/host/operators/`
+(compiled into the modules; `host/src` / `host/include` carry no PCIe code),
 `hololink_module/host/sensors/imx258/`, the
 `examples/module_pcie_imx258_player` program, the `hololink_pcie_identity` tool, the new tests and this
 document are **new files**. Pre-existing files were modified as follows; nothing else in the
@@ -945,9 +1169,9 @@ tree changed.
 | `hololink_module/host/src/reactor_impl.cpp` | `POLLNVAL` fds are skipped instead of dispatched | bug fix (pre-existing) |
 | `hololink_module/host/python/hololink_module_py.cpp` | unchanged from `internal` | Python, unchanged |
 | `hololink_module/tools/adapter_enumerator.cpp` | `-d/--dedup` keyed on `peer_ip` | tool, additive |
-| `hololink_module/CMakeLists.txt`, `host/CMakeLists.txt`, `host/operators/CMakeLists.txt`, `host/sensors/CMakeLists.txt`, `tools/CMakeLists.txt`, `examples/CMakeLists.txt`, `tests/CMakeLists.txt` | new subdirectories, sources and targets; `hololink::operators` additionally links the header-only `hololink::hsb_pcie::headers` | build |
+| `hololink_module/CMakeLists.txt`, `host/CMakeLists.txt`, `host/operators/CMakeLists.txt`, `host/sensors/CMakeLists.txt`, `tools/CMakeLists.txt`, `examples/CMakeLists.txt`, `tests/CMakeLists.txt` | new subdirectories, sources and targets; `hololink::operators` additionally links the header-only `hololink::core_pcie::headers` | build |
 | `hololink_module/README.md` | discovery entry (bootp-only; kernel driver announces PCIe) | docs |
-| `hsb_pcie/driver/hololink_pcie_drv.c`, `hsb_pcie/driver/include/hololink_pcie_uapi.h` (the driver's own tree; not built from this repository) | `HL_PCIE_IOC_IDENTITY` (ioctl 13), `HL_PCIE_IOC_MSIX_CTRL` (ioctl 14), six read-only sysfs attributes, UUID re-read on `open()`, kernel-owned MSI-X mask; ioctls 2-12 untouched | kernel driver, additive |
+| `hsb_pcie/driver/hololink_pcie_drv.c`, `hsb_pcie/driver/include/hololink_pcie_uapi.h` (now also `src/ehsb/kmod/` in this tree, built by the top-level CMake) | `HL_PCIE_IOC_IDENTITY` (ioctl 13), `HL_PCIE_IOC_MSIX_CTRL` (ioctl 14), six read-only sysfs attributes, UUID re-read on `open()`, kernel-owned MSI-X mask; ioctls 2-12 untouched | kernel driver, additive |
 
 Not touched: the frozen V1 interface headers under `hololink_module/host/include/hololink/module/`
 (every class listed in `INTERFACES.md`), `abi_check.h` and the `hololink_module_init` /
@@ -961,16 +1185,17 @@ differs from `internal` only by the three virtuals.
 | Layer | Interface | What changed | Compatibility |
 |---|---|---|---|
 | Frozen module interfaces (`INTERFACES.md` 2.7.0 set) | `HololinkInterfaceV1`, `DataChannelInterfaceV1`, `ChannelConfigurationInterfaceV1`, `EnumerationInterfaceV1`, ... | **nothing** -- the module implements them (`PcieHololinkV1`, module_core `DataChannelV1`, `PcieChannelConfigurationV1`, `HsbIpPublisher::update_metadata`) and declines the Ethernet transport views | unchanged |
-| New module interface (UNRELEASED) | `PcieDataChannelInterfaceV1` (`pcie_data_channel.v1`), `PcieReceiverAttachmentV1`, `PcieMsixMessage`, `PcieChannelDiagnostics` in `hololink/module/hsb_pcie/pcie_data_channel.hpp` | new, published only by this module under its own ids; may still change until a release freezes it | additive |
+| New module interface (UNRELEASED) | `PcieDataChannelInterfaceV1` (`pcie_data_channel.v1`), `PcieReceiverAttachmentV1`, `PcieMsixMessage`, `PcieChannelDiagnostics` in `hololink/module/core_pcie/pcie_data_channel.hpp` | new, published only by this module under its own ids; may still change until a release freezes it | additive |
 | Module C ABI | `hololink_module_init`, `hololink_module_get_abi_check`, `hololink_module_abi_check_t` | nothing | unchanged |
 | module_core implementation class (explicitly not frozen, `plans/hololink_module_interface_versions.md` "Not frozen, deliberately") | `HololinkV1` | `create_backing()` virtual factory; default body is the previous inline construction | source-compatible for other modules; each module statically links its own module_core, so no cross-`.so` effect |
 | Legacy core | `hololink::Hololink` | three methods made virtual, one member made protected | source-compatible; **vtable layout of `Hololink` changes** (7.5) |
 | Host framework API (not a frozen V1 interface, never crossed by a module `.so`) | `Adapter` | nothing: discovery stays bootp-only, the bootp listener is unchanged | unchanged |
 | Kernel driver, new behaviour | bootp publisher (`hl_pcie_bootp_work_fn`, `include/hololink_pcie_bootp.h`) | one announcement per bound endpoint per second on `lo`, broadcast `<packed BDF>:12268 -> 127.255.255.255:12267` so every `INADDR_ANY` listener on the port receives it; `bootp_announce` parameter | additive; the host sees one more bootp source |
-| Module-private helpers, new (`module/hsb_pcie/`) | `pcie_sysfs.hpp` (+ `dotted_quad_to_u32`, `bdf32_to_string`), `pcie_regs.hpp`, `hololink_pcie_uapi.h`, `hololink_pcie_bootp.h` | new installed headers; none is a discovery path | additive |
-| New module interface (UNRELEASED) | `PcieReceiverInterfaceV1` (`pcie_receiver.v1`) with `PcieReceiverFrameInfoV1` in `hololink/module/hsb_pcie/pcie_receiver.hpp`; `start(cu_buffer, cu_buffer_size, cu_frame_size, cu_page_size, pages)` on `RoceReceiverInterfaceV1`'s shape; implemented by `PcieReceiverV1` over the module-private `pcie::PcieReceiver`, `PcieDeviceAccess`, `RxRingLayout`; consumed by `hololink::module::operators::PcieReceiverOp` | new; `PcieReceiverOp` mirrors `RoceReceiverOp`'s parameter shape (`frame_size`, `pages`; no geometry) | additive |
+| Module-private helpers, new (`module/core_pcie/`) | `pcie_sysfs.hpp` (+ `dotted_quad_to_u32`, `bdf32_to_string`), `pcie_regs.hpp` | build-tree headers, not installed; none is a discovery path | additive |
+| Kernel ABI headers, new export | the driver's `hololink_pcie_uapi.h` and `hololink_pcie_bootp.h`, compiled from `src/ehsb/kmod/include/` in the build tree | installed to `<prefix>/include/hololink/pcie/` with their MIT notice, behind the exported `hololink::core_pcie::kernel_abi` | additive |
+| New module interface (UNRELEASED) | `PcieReceiverInterfaceV1` (`pcie_receiver.v1`) with `PcieReceiverFrameInfoV1` in `hololink/module/core_pcie/pcie_receiver.hpp`; `start(cu_buffer, cu_buffer_size, cu_frame_size, cu_page_size, pages)` on `RoceReceiverInterfaceV1`'s shape; implemented by `PcieReceiverV1` over the module-private `pcie::PcieReceiver`, `PcieDeviceAccess`, `RxRingLayout`; consumed by `hololink::module::operators::PcieReceiverOp` | new; `PcieReceiverOp` mirrors `RoceReceiverOp`'s parameter shape (`frame_size`, `pages`; no geometry) | additive |
 | Python | -- | unchanged | no PCIe-specific Python bindings yet |
-| Kernel uapi | `hololink_pcie_uapi.h` (driver and the hololink copy) | ioctl 13 (`IDENTITY`, 64-byte struct) and ioctl 14 (`MSIX_CTRL`, 32-byte struct) appended; flags | additive; ioctls 2-12 and their structs unchanged. `MSIX_WAIT` keeps its struct but gains a side effect (enables the vector for the fd) |
+| Kernel uapi | `hololink_pcie_uapi.h` (one file, compiled by the driver and by userspace) | ioctl 13 (`IDENTITY`, 64-byte struct) and ioctl 14 (`MSIX_CTRL`, 32-byte struct) appended; flags | additive; ioctls 2-12 and their structs unchanged. `MSIX_WAIT` keeps its struct but gains a side effect (enables the vector for the fd) |
 | Kernel IRQ setup | `hl_pcie_setup_irqs` | vectors requested disabled (`IRQF_NO_AUTOEN`, `IRQ_DISABLE_UNLAZY`); enable/disable via the kernel IRQ API, refcounted per fd | behaviour change: a vector fires only for an fd that enabled it or waited on it |
 | Kernel sysfs | `/sys/class/hololink_pcie/hololink_pcieN/{bdf,uuid,hsb_version,hsb_date,requester_id,msix_vectors}` | new read-only attributes | additive |
 | Enumeration metadata | bootp-parsed keys as for any board; `transport`, `pcie_*`, `pcie_source_ip` added by the module | the *meaning* of `peer_ip` is widened post-enrichment: an IPv4 dotted quad for Ethernet, a `DDDD:BB:DD.F` BDF for PCIe (section 2); the raw record is the packed BDF as a dotted quad (`0.5.1.0`) | new keys additive; the widened `peer_ip` is the one thing an existing consumer can observe |
@@ -984,10 +1209,10 @@ transport; the rest are framework or hardware findings made during bring-up.
 | # | Legacy model | Why it does not hold on PCIe | Replacement | Where |
 |---|---|---|---|---|
 | 1 | Discovery is a bootp broadcast the board sends; the `Adapter` owns one UDP listener | the endpoint sends nothing | the kernel driver sends it instead: one bootp announcement per bound endpoint per second, injected into `lo` with `netif_rx()` as a broadcast on the loopback subnet (`127.255.255.255:12267`, so every `INADDR_ANY` listener receives it, as with an Ethernet broadcast); the Adapter is unchanged. The BDF rides in `ciaddr` because the parser takes `peer_ip` from the IP source, and the module restores `peer_ip` before subscribers are matched | 2 |
-| 2 | The channel key `peer_ip` is an IPv4 address and `mac_id` the hardware address | there is no IP; the stable name of the function is its PCI address | the announcement says so in its header (`htype 0x50`, `chaddr` = the BDF), and the `hsb_pcie` module's `update_metadata` (the legacy enumerator behind `hololink-enumerate` on its own) renders `peer_ip` = `mac_id` = the BDF text; `interface` = `lo`, char device resolved from the BDF through sysfs; `wait_for_channel(peer_ip)` is a string compare and works as-is | 2 "Why the BDF" |
+| 2 | The channel key `peer_ip` is an IPv4 address and `mac_id` the hardware address | there is no IP; the stable name of the function is its PCI address | the announcement says so in its header (`htype 0x50`, `chaddr` = the BDF), and the `cpnxversa_100` module's `update_metadata` (the legacy enumerator behind `hololink-enumerate` on its own) renders `peer_ip` = `mac_id` = the BDF text; `interface` = `lo`, char device resolved from the BDF through sysfs; `wait_for_channel(peer_ip)` is a string compare and works as-is | 2 "Why the BDF" |
 | 3 | The control plane is a UDP socket pair (`send_control`/`receive_control`) fed by ECB frames the register methods build, plus an async-event socket and thread, opened by `Hololink::start()` | no carrier; a register access is a BAR0 MMIO or ioctl | `PcieHololink` overrides the virtual register seam `write_uint32(WriteData&)` / `read_uint32` (scalar, block) and dispatches each pair through the `AddressPolicy`; no frame is built; `send_control`/`receive_control` throw; `start()` opens no sockets and only programs I2C timing before `configure_hsb()` | 1 |
 | 4 | `Hololink::reset()` waits up to 30 s for the board's next bootp announcement (`find_channel`) | nothing is announced after `SYS_RST` | `reset()` override: `trigger_reset()`, poll live `HSB_VER`/UUID over BAR0 until they match the metadata, then `post_reset_configuration()` | 1 "Why start/stop/reset became virtual" |
-| 5 | `ptp_synchronize()` polls PTP status at `0x188` until locked | the endpoint's PTP block (`bar_ptp`, BAR0 0x100..0x1FF) has a different layout at the same addresses and is owned by the kernel driver (opt-in `ptp_clock` / `bootp_ptp`) | `0x188` is a read-only constant `0xF` in the address policy; other PTP words are shadowed; time sync is phc2sys against the driver's `/dev/ptpN` | 1 "Address policy", kmod README |
+| 5 | `ptp_synchronize()` polls PTP status at `0x188` until locked | the endpoint's PTP block (`bar_ptp`, BAR0 0x100..0x1FF) has a different layout at the same addresses and is owned by the kernel driver (`ptp_clock`, on by default, and the opt-in `bootp_ptp`) | `0x188` is a read-only constant `0xF` in the address policy; other PTP words are shadowed; time sync is phc2sys against the driver's `/dev/ptpN` | 1 "Address policy", kmod README |
 | 6 | I2C and SPI live at HSB `0x03000200` / `0x03000000` | BAR0 is 1 MiB; the blocks sit at `0x40200` / `0x40000` | alias rebase, the one address translation kept; `CLK_CNT` writes rewritten to 75 (60 MHz APB) | 1 "Why the I2C/SPI alias exists" |
 | 7 | SDK I2C runs as a program on the FPGA's APB sequencer (`CTRL_EVT` + `APB_RAM`) | the FPGA does not execute sequencer programs written over PCIe (hardware finding, 2026-09-10) | in-process software `ApbSequencer` over shadowed `APB_RAM`, deferred trigger on `0x22C`; no engine switch exists | 1 "The software APB sequencer" |
 | 8 | A data channel is configured by writing SIF/HIF (RoCE/Linux/CoE) blocks; the receiver is handed a `DataChannel` | the endpoint DMA engine is programmed through PCIE_DP / DP_PKT words instead (the interrupt side is generic PCI, row 16) | `PcieDataChannelInterfaceV1` (`PcieDataChannelV1`) programs the channel and arms/disarms its `VIP_MASK` bit via `or_uint32`/`and_uint32`; RoCE/Linux/CoE/oscillator constructs return `false`; `PcieReceiverOp` takes `enumeration_metadata` and resolves the PCIe channel itself | 5 "Services the module publishes", 3 |
@@ -1013,15 +1238,15 @@ Additions the release that ships this module would have to record, under its own
 heading (both currently declare `release_version = UNRELEASED` and must be bumped to that
 release's version string at freeze time):
 
-- **`PcieDataChannelInterfaceV1`** -- `hololink/module/hsb_pcie/pcie_data_channel.hpp` (in
-  `hololink_module/module/hsb_pcie/include/`) · `pcie_data_channel.v1`. PCIe transport view of
+- **`PcieDataChannelInterfaceV1`** -- `hololink/module/core_pcie/pcie_data_channel.hpp` (in
+  `hololink_module/module/core_pcie/include/`) · `pcie_data_channel.v1`. PCIe transport view of
   a per-channel `DataChannelInterfaceV1`, keyed `"serial=<n>;data_channel=<k>"`. Programs the
   endpoint's PCIE_DP / DP_PKT_LEN words from a receiver attachment and arms or disarms the
   channel's `VIP_MASK` bit; the MSI-X table is not part of its surface. Sits beside the
   transport-agnostic anchor, as `RoceDataChannelInterfaceV1` does.
 - **`PcieReceiverAttachmentV1`** -- same header · not a locator service. What a receiver hands
   `PcieDataChannelInterfaceV1::attach_receiver`: the DMA window (iova, window bytes, buffer
-  count), requester id and MSI-X vector. Freezes together with the channel interface because
+  count) and MSI-X vector. Freezes together with the channel interface because
   it is a parameter type of it. It deliberately carries no MSI-X message: the receiver enables
   its own vector through the driver, so a frozen V1 never has to drop a dead accessor.
 
@@ -1044,7 +1269,7 @@ re-signatured):
 - `get_service<RoceDataChannelInterfaceV1 | LinuxDataChannelInterfaceV1 |
   CoeDataChannelInterfaceV1 | OscillatorInterfaceV1>` fails through the normal
   service-not-found path.
-- `ChannelConfigurationInterfaceV1::use_sensor(n)` accepts `n < 2` and stamps `pcie_vector`.
+- `ChannelConfigurationInterfaceV1::use_sensor(n)` accepts `n < 2` and stamps `pcie_vector = 8 + 2n`.
 
 ### 7.5 Forward / backward compatibility
 
@@ -1054,7 +1279,7 @@ re-signatured):
   `hololink_module_init`, `hololink_module_get_abi_check`, the `sizeof`/`alignof` checks of
   `EnumerationMetadata` and `std::string`) is unchanged, and `Adapter` is a host-side class
   no module calls. Hsb-Lite, Leopard, DA326 and Tutorial modules are untouched.
-- *The new `hsb_pcie` module `.so` loads on a 2.7.0 host* in principle: it needs no new host
+- *The new `cpnxversa_100` module `.so` loads on a 2.7.0 host* in principle: it needs no new host
   service, only the kernel driver's bootp announcement, which a 2.7.0 host's unchanged bootp
   listener parses identically; it would lack only the host-side `PcieReceiver` library and the
   `pcie_sysfs.hpp` helpers the module header-includes. There is no supported reason to do
@@ -1071,7 +1296,8 @@ re-signatured):
 
 **Broken or changed -- read before upgrading.**
 
-1. **`libhololink` core binary ABI.** Making `Hololink::start/stop/reset` and the three
+1. **`libhololink` core binary ABI.** `Hololink` gained the protected `dispatch_async_event`,
+   a non-virtual member (`AsyncEventListener` is untouched). Making `Hololink::start/stop/reset` and the three
    register-seam methods (`write_uint32(WriteData&, ...)`, scalar and block `read_uint32`)
    virtual adds six vtable slots to `hololink::Hololink`. Source is compatible (no signature changed; callers
    recompile without edits), but any binary that was compiled against the previous header and
@@ -1103,18 +1329,21 @@ re-signatured):
    still writes the FPGA table itself (the reference bring-up tree's Python player) receiving
    completions once vectors start disabled in the kernel. Conversely the new `PcieReceiver`
    refuses to start on a driver without ioctl 14.
-6. **One copy of the driver uapi header** exists in `hololink`
-   (`hololink_module/module/hsb_pcie/hololink_pcie_uapi.h`) and must stay byte-identical to
-   the driver tree's `hsb_pcie/driver/include/hololink_pcie_uapi.h`; likewise the bootp
-   layout header. The driver is not built from this repository, so nothing checks the two
-   trees against each other at configure time: a change to either header is a change to both.
+6. **The driver's uapi and bootp layout headers have one copy**, in
+   `src/ehsb/kmod/include/`; `hololink_module/module/core_pcie/` puts that directory on the
+   include path (`hololink::core_pcie::kernel_abi`) and installs the two files to
+   `<prefix>/include/hololink/pcie/`, where the same exported target points an installed
+   consumer. A change to either header is a change to the driver and to userspace at
+   once: rebuild and redeploy the kernel module together with the modules.
 7. **`PcieDataChannelInterfaceV1`, `PcieReceiverAttachmentV1` and `PcieReceiverInterfaceV1` are `UNRELEASED`.** Until a
    release freezes them their definitions may change in place; an application that names them
    opts into that. Everything else the module publishes is a frozen interface.
 8. **`hololink::operators` gains one link dependency**, the header-only
-   `hololink::hsb_pcie::headers`; the receiver lives in the module `.so`, so the "operators link
+   `hololink::core_pcie::headers`; the receiver lives in the module `.so`, so the "operators link
    no legacy core" property holds and a downstream build that consumed the exported target set
-   picks up one new export (`hsb_pcie_headers`).
+   picks up two new exports: `hololink::core_pcie::headers` (the CMake target
+   `hololink_core_pcie_headers`) and `hololink::core_pcie::kernel_abi`
+   (`hololink_core_pcie_kernel_abi`, the driver's ABI headers; nothing links it by default).
 9. **Module `.so` name is the board's UUID.** A second PCIe bitfile reporting a different
     UUID needs its own module entry or a `hololink_<uuid>.so` symlink; two boards reporting
     the same UUID are told apart by `serial_number = pcie-<BDF>`.

@@ -1,19 +1,12 @@
 ---
 name: hsb-ip-def
-author: "Holoscan Team <holoscan-team@nvidia.com>"
-description: Generate, validate, compare, or explain HSB HOLOLINK_def.svh macros. Do not use for FPGA_top.sv wrappers or packetizer-only derivation. Generation runs bundled Python scripts locally through shell commands and writes validated .svh output files after user-confirmed paths.
-version: "0.1.0"
-tags:
-  - holoscan
-  - hsb
-  - fpga
-  - systemverilog
-  - configuration
-permissions: [file_read, file_write, shell]
+description: Generate, validate, compare, or explain HSB HOLOLINK_def.svh files with bundled local scripts. Not for FPGA_top.sv wrappers or packetizer-only derivation.
 license: Apache-2.0
-compatibility: Targets HSB IP rev 16'h2604; backward-compatible with 16'h2603 (the public release rev). Prefer live HSB IP source when available; warn on unknown revisions. Requires Python 3.9+ with PyYAML for the generator.
+compatibility: Targets HSB IP rev 16'h2609, whose RTL includes packetizer_static.sv and SIF_RX_PCK_PATTERNS support; HOLOLINK_BACKWARD_COMPAT_REV is 16'h2603. Prefer live HSB IP source for locally modified or newer revisions. Requires Python 3.9+ with PyYAML for the generator.
+allowed-tools: Read Write Bash
 metadata:
   author: "Holoscan Team <holoscan-team@nvidia.com>"
+  version: "0.2.6"
   team: holoscan
   domain: fpga
   vendor: nvidia
@@ -27,8 +20,8 @@ metadata:
     - systemverilog
     - python
   artifact: HOLOLINK_def.svh
-  hsb_ip_version: "16'h2604"
-  min_compat_rev: "16'h2603"
+  hsb-ip-version: "16'h2609"
+  min-compat-rev: "16'h2603"
 ---
 
 # HSB IP Def Skill
@@ -54,6 +47,21 @@ The file must use the standard guard plus `package HOLOLINK_pkg` wrapper. Load `
 - The user must confirm file writes and shell commands unless they already asked for that exact operation.
 - A concrete def file path, pasted content, or confirmed generation profile is required before script-backed validation or generation.
 - Live HSB IP source is optional but preferred when validating against a specific checked-out IP revision.
+- For Generate, the user answers requirement questions one per turn or supplies a complete YAML profile up front.
+
+## Inputs
+
+- Required for Generate: board requirements (as one-question-per-turn answers, a YAML/JSON profile, or an archetype slug) and a confirmed output path.
+- Required for Validate or Explain: a `HOLOLINK_def.svh` path or pasted content, or the macro values in question.
+- Required for Compare: two def file paths.
+- Optional for every workflow: a live HSB IP source root, passed to `--ip-source`.
+
+## Output Format
+
+- Generate: the written `.svh` path, provenance for each generated field, the validation result, and the `hsb-ip-create-top` handoff offer.
+- Validate: findings grouped as errors, warnings, then info, each with rule ID, line, and macro, followed by the inferred archetype and IP version.
+- Compare: the semantic differences between the two files.
+- Explain: an answer that cites references or RTL, and separates validator findings on asked-about macros from synthetic file artifacts.
 
 ## Instructions
 
@@ -72,14 +80,17 @@ This skill can read and write local files and run shell commands through its bun
 
 ## Version, Compatibility, And Live Source
 
-This skill targets HSB IP rev `16'h2604` and is backward-compatible with `16'h2603`. Live HSB IP source supersedes bundled references.
+This skill targets HSB IP rev `16'h2609`, whose `HOLOLINK_BACKWARD_COMPAT_REV` is `16'h2603`. The verified rev `16'h2609` source includes static packetizer mode and `SIF_RX_PCK_PATTERNS`. Live HSB IP source supersedes bundled references.
 
-When source-sensitive behavior matters:
+When a live source root is available or the target is locally modified/newer:
 
 1. Locate `<hsb-ip-root>/top/HOLOLINK_top.sv`. Known roots include `hw/nvcpu_dgx_fpga/vrtl/hololink/` and public-release `fpga/nv_hsb_ip/`.
 2. Read `HOLOLINK_REV` and `HOLOLINK_BACKWARD_COMPAT_REV`.
-3. Trust live source for consumed macros, port gates, and RTL behavior when it differs from bundled references.
-4. Pass `--ip-source <root>` to `scripts/validate_def.py` when validating against a known source root.
+3. Before emitting static packetizer mode, confirm `packetizer/packetizer_static.sv`, `packetizer/packetizer_pkg.sv`, the `PACKETIZER_ENABLE == 2` branch, and `SIF_RX_PCK_PATTERNS` consumption exist.
+4. Trust live source for consumed macros, port gates, and RTL behavior when it differs from bundled references.
+5. Pass `--ip-source <root>` to `scripts/validate_def.py` when validating against a known source root.
+
+When no live source root can be located and the user explicitly targets the supported unmodified HSB IP rev `16'h2609`, the bundled verified references may establish static support; disclose that provenance. For an unknown, newer, or locally modified target, require live confirmation and do not emit unverified static mode.
 
 Public-doc baseline:
 
@@ -99,7 +110,7 @@ Load `references/generate-workflow.md` and `references/script-usage.md`.
 
 Follow the detailed Generate workflow in the reference: run preflight, classify supplied requirements, ask one requirements question per turn, build a flat YAML profile, run `scripts/generate_def.py`, show provenance for generated fields, and offer handoff to `hsb-ip-create-top`.
 
-When packetizer fields are needed, invoke `hsb-ip-packetizer` with the known RX count, RX widths, and the user's data-manipulation description. Consume only that skill's `packetizer_profile_overlay` YAML keys, merge them into the in-progress profile, and continue full-file generation and validation here.
+When packetizer fields are needed, invoke `hsb-ip-packetizer` with the known RX count, per-interface `SIF_RX_WIDTH[]` values, incoming layout, required downstream layout, and any known boundary/frame size. Consume only that skill's `packetizer_profile_overlay` YAML keys, including `sif_rx_pck_patterns` when static mode is selected, merge them into the in-progress profile, and continue full-file generation and validation here. Preserve the packetizer skill's sizing/bandwidth report and its explicit software activation register/value instructions as generated-design notes; they are integration outputs, not extra def-file keys.
 
 ## Validate
 
@@ -107,12 +118,12 @@ Load `references/script-usage.md`. Load `references/validation-rules.md` only wh
 
 Steps:
 
-1. Run bundled script preflight once per session.
+1. Run bundled script preflight if it has not passed in this conversation, or if the environment has changed since it did.
 2. Locate the file. If the user pastes content, tell them the generated temporary path before writing, ask for confirmation, use an isolated safe temp path, and clean it up after validation unless they ask to keep it. Otherwise use the provided path.
 3. Run `<PY> scripts/validate_def.py <path> --json` and do not reimplement validation in context.
 4. Group findings by severity: errors, warnings, then info. For each error, cite rule ID, line number, and macro when available.
 5. Always surface footgun warnings, especially HD-W3xx silent-fallback warnings.
-6. If clean, confirm the inferred archetype and IP version, then suggest the likely next check or handoff.
+6. If clean, confirm the inferred archetype and IP version, then suggest the likely next check or handoff. State that a clean result covers only macros documented in this skill's references or the live HSB IP source; other macros pass through unvalidated.
 
 ## Explain / Reason
 
@@ -131,7 +142,7 @@ For grounded legality questions, run preflight and prefer validating a concrete 
 
 ## Compare
 
-Load `references/script-usage.md`, run preflight, then use `<PY> scripts/compare_defs.py <a.svh> <b.svh> [--json|--text]`. Summarize semantic differences, not whitespace or comment-only changes.
+Load `references/script-usage.md`, run preflight, confirm with `Read` that both files exist and are readable (ask for a corrected path otherwise), then use `<PY> scripts/compare_defs.py <a.svh> <b.svh> [--json|--text]`. Summarize semantic differences, not whitespace or comment-only changes.
 
 ## Limitations
 
@@ -143,6 +154,10 @@ Load `references/script-usage.md`, run preflight, then use `<PY> scripts/compare
 ## Troubleshooting
 
 - Script preflight fails: report the missing Python or PyYAML requirement and stop before generation or validation.
+- Execution failure (a script cannot start, cannot read its input path, or `validate_def.py` returns malformed JSON): report the command and stderr, do not interpret partial output, remove any temporary input file you created for pasted content, and stop before claiming any result.
+- `validate_def.py` exits `1` with valid JSON: that is the normal result for a file with errors. Report the findings and follow the correction workflow.
+- `generate_def.py` exits `1` with "failed validation": show the listed findings, do not retry automatically, and ask the user which profile values to change before rerunning. After two user-corrected reruns that still fail, stop, summarize the recurring findings, and ask for a complete corrected profile or a confirmed archetype to restart from.
+- Legality check on a minimal synthetic file: before running, record the macro names the user asked about. Afterwards, a finding whose `macro` field is in that set answers the question; label every other finding "synthetic file artifact" unless its rule constrains an asked-about macro (a dependency or cross-macro rule), in which case report it. A finding whose `macro` is `null` counts as an artifact unless its `line` holds an asked-about macro. Build the synthetic file from the closest `references/archetypes.md` sample with only the asked-about macros changed.
 - Validation reports errors: group by severity, cite rule ID and line, and fix the defs file before offering top-level handoff.
 - Validation reports HD-W3xx warnings: surface them even when there are no errors because they describe silent RTL fallback risks.
 - Unknown macro appears: treat it as project-specific unless live HSB IP source or bundled references document it.
@@ -156,7 +171,6 @@ Use `<PY>` selected during preflight from `references/script-usage.md` for every
 | `scripts/generate_def.py` | Generate `HOLOLINK_def.svh` from an archetype and/or YAML/JSON profile; validates before writing | `--profile <path>`, `--archetype <slug>`, `-o <output>`, optional `--allow-random-uuid` compatibility flag |
 | `scripts/validate_def.py` | Validate a `HOLOLINK_def.svh` and emit JSON or text findings | `<path/to/HOLOLINK_def.svh>`, optional `--json` or `--text`, optional `--ip-source <root>` |
 | `scripts/compare_defs.py` | Compare two def files semantically, ignoring whitespace/comment-only changes | `<a.svh> <b.svh>`, optional `--json` or `--text` |
-| `scripts/build_corpus_metadata.py` | Maintenance helper to rebuild anonymized corpus metadata; do not run during normal user workflows | `<path1> [<path2> ...]` |
 
 ## Bundled Resources
 

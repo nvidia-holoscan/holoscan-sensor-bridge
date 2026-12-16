@@ -234,8 +234,7 @@ namespace {
     // The bootp header's hardware type for a PCIe HSB / eHSB endpoint announced by the
     // hololink_pcie kernel driver, and its 4-byte chaddr (the PCI function address, big-endian:
     // domain, bus, devfn). Mirrors HL_PCIE_BOOTP_HTYPE_PCIE / HL_PCIE_BOOTP_HLEN in
-    // hololink_module/module/hsb_pcie/hololink_pcie_bootp.h, which the core library does not
-    // include.
+    // src/ehsb/kmod/include/hololink_pcie_bootp.h, which the core library does not include.
     // Ethernet boards send htype 1 / hlen 6.
     constexpr uint8_t HARDWARE_TYPE_PCIE = 0x50;
     constexpr uint8_t HARDWARE_ADDRESS_LENGTH_PCIE = 4;

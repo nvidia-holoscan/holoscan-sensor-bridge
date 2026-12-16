@@ -35,6 +35,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -502,6 +503,7 @@ protected:
         holoscan::RunTermination termination { holoscan::RunTermination::kRunning };
         int frames { 0 };
         std::vector<std::string> diagnostics;
+        std::vector<std::string> error_messages;
     };
 
     // Runs a LinuxCoeReceiverOp with \p stall_timeout_ms on the loopback interface. serve_coe_file
@@ -588,6 +590,12 @@ protected:
         run.frames = results->count.load();
         for (const auto& diagnostic : session.diagnostics()) {
             run.diagnostics.push_back(holoscan::format_diagnostic(diagnostic, plan.graph()));
+            if (diagnostic.detail) {
+                run.error_messages.push_back(diagnostic.detail->error.message);
+                for (const auto& cause : diagnostic.detail->causes) {
+                    run.error_messages.push_back(cause.message);
+                }
+            }
         }
     }
 
@@ -671,11 +679,22 @@ TEST_F(LinuxReceiverOpTest, RejectsAnOutOfRangeAffinity)
     ASSERT_TRUE(session.wait_for(std::chrono::seconds(15))) << "the run did not end";
     EXPECT_EQ(session.termination(), holoscan::RunTermination::kFailed);
     bool reported = false;
+    std::string diagnostics;
     for (const auto& diagnostic : session.diagnostics()) {
-        reported = reported
-            || holoscan::format_diagnostic(diagnostic, plan.graph()).find("CPU affinity") != std::string::npos;
+        diagnostics += holoscan::format_diagnostic(diagnostic, plan.graph());
+        diagnostics += '\n';
+        if (diagnostic.detail) {
+            const auto matches = [](const auto& error) {
+                return error.message.find("CPU affinity") != std::string::npos;
+            };
+            reported = reported || matches(diagnostic.detail->error);
+            for (const auto& cause : diagnostic.detail->causes) {
+                reported = reported || matches(cause);
+            }
+        }
     }
-    EXPECT_TRUE(reported) << "no diagnostic names the out-of-range affinity";
+    EXPECT_TRUE(reported) << "no diagnostic names the out-of-range affinity\n"
+                          << diagnostics;
 }
 
 // The receiver thread starts before device_start, and a failed start() gets no stop(): the
@@ -762,11 +781,14 @@ TEST_F(LinuxCoeReceiverOpTest, FailsTheRunWhenTheCaptureStalls)
     // A few frames may be lost on the way; a timeout that the frames didn't reset fails the run
     // after kStallTimeoutMs of them, half as many.
     EXPECT_GE(run.frames, static_cast<int>(kFrames) - 5);
-    bool reported = false;
+    const bool reported = std::any_of(run.error_messages.begin(), run.error_messages.end(),
+        [](const std::string& error) { return error.find("stalled for") != std::string::npos; });
+    std::string diagnostics;
     for (const auto& diagnostic : run.diagnostics) {
-        reported = reported || diagnostic.find("stalled for") != std::string::npos;
+        diagnostics += diagnostic + '\n';
     }
-    EXPECT_TRUE(reported) << "no diagnostic names the stall";
+    EXPECT_TRUE(reported) << "no diagnostic names the stall\n"
+                          << diagnostics;
 }
 
 // Without a stall timeout (the default), the run outlives its last frame until it is stopped.

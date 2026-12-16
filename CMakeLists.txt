@@ -46,13 +46,12 @@ option(HOLOLINK_BUILD_EXPORT "Install Hololink targets" ON)
 # set, because its default is probed via find_package(ibverbs).
 option(HOLOLINK_BUILD_GPUNETIO_ROCE "Build DOCA GPUNetIO RoCE transceiver (requires DOCA gpunetio/verbs)" ON)
 option(HOLOLINK_BUILD_SOCKET "Build Hololink with Linux Socket support" ON)
-# Everything PCIe: the hsb_pcie module, the module-native PcieReceiver, the
-# hololink_pcie_identity tool, the IMX258 driver (the sensor on the
-# CertusPro-NX Versa PCIe board), the hololink_pcie kernel module and their
-# tests. PcieReceiverOp and module_pcie_imx258_player are not yet ported to
-# HSDK5 and are not built. Off by default: it needs a bound PCIe endpoint (or
-# its kernel headers) to be of any use.
-option(HOLOLINK_BUILD_PCIE "Build the PCIe transport (hsb_pcie module, PcieReceiver, tools, tests, examples; the hololink_pcie kernel driver is built from its own tree)" OFF)
+# Everything PCIe: the cpnxversa_100 module, the module-native PcieReceiver /
+# PcieReceiverOp, the hololink_pcie_identity tool, the IMX258 driver (the
+# sensor on the CertusPro-NX Versa PCIe board), the hololink_pcie kernel
+# module and their tests and examples. Off by default: it needs a bound
+# PCIe endpoint (or its kernel headers) to be of any use.
+option(HOLOLINK_BUILD_PCIE "Build the PCIe transport (cpnxversa_100 module, PcieReceiver, kernel module, tools, tests, examples)" OFF)
 option(HOLOLINK_ROCE_USE_GPU_VRAM "Prefer GPU VRAM for RoCE receiver frame buffers (requires GPUDirect RDMA). When OFF, always use pinned host memory, which avoids IOMMU write-access faults at the cost of an extra PCIe hop for GPU access." ON)
 
 file(READ "VERSION" HOLOLINK_VERSION)
@@ -88,42 +87,8 @@ if (NOT HOLOLINK_BUILD_ONLY_NATIVE)
 
   # Find Holoscan if it is not already defined for source build with FetchContent
   if(NOT holoscan_SOURCE_DIR)
-    find_package(holoscan 5.0 REQUIRED CONFIG PATHS "/opt/nvidia/holoscan")
-  endif()
-
-  # The Holoscan Vision module (BayerDemosaicOp et al.) ships as its own standalone CMake
-  # package, installed alongside holoscan under the same prefix (lib/cmake/holoscan-vision/);
-  # for FetchContent/source builds the target is already defined. Optional: not every
-  # holoscan-sdk install has it. Pinned to 5.0 like the main holoscan package above, so an
-  # incompatible install fails cleanly here instead of surfacing later as a confusing
-  # BayerDemosaicOp header/link mismatch.
-  if(NOT TARGET holoscan::vision)
-    find_package(holoscan-vision 5.0 QUIET CONFIG
-      PATHS "${holoscan_DIR}/../holoscan-vision"
-            "/opt/nvidia/holoscan/lib/cmake/holoscan-vision")
-  endif()
-  if(TARGET holoscan::vision)
-    set(HOLOLINK_HAS_BAYER_DEMOSAIC ON)
-    message(STATUS "holoscan::vision found -- building BayerDemosaicOp-dependent components")
-  else()
-    set(HOLOLINK_HAS_BAYER_DEMOSAIC OFF)
-    message(WARNING "holoscan-vision not found -- BayerDemosaicOp-dependent components will be "
-                    "skipped; pass -Dholoscan-vision_DIR=<path>/lib/cmake/holoscan-vision")
-  endif()
-
-  # HoloViz library (holoscan::visualization::holoviz) from the SDK's visualization component;
-  # SubFrameVisualizerOp drives it directly.
-  if(NOT TARGET holoscan::visualization::holoviz)
-    find_package(holoscan-visualization QUIET CONFIG
-      PATHS "${holoscan_DIR}"
-            "${holoscan_DIR}/../holoscan-visualization"
-            "/opt/nvidia/holoscan/lib/cmake/holoscan"
-            "/opt/nvidia/holoscan/lib/cmake/holoscan-visualization")
-    if(holoscan-visualization_FOUND)
-      message(STATUS "holoscan-visualization found -- HoloViz-dependent operators enabled")
-    else()
-      message(STATUS "holoscan-visualization not found -- HoloViz-dependent operators will be skipped")
-    endif()
+    find_package(holoscan 5.0 REQUIRED CONFIG COMPONENTS core visualization
+      PATHS "/opt/nvidia/holoscan")
   endif()
 
   # Newer HSDK5 installs split the schema runtime into holoscan::schema (needed for the generated
@@ -160,33 +125,6 @@ if (NOT HOLOLINK_BUILD_ONLY_NATIVE)
                    "SDK install -- using the copy in python/hsdk5_compat/include")
   endif()
 
-  # Gate viz-dependent targets on the presence of a supported HoloViz target.
-  # HSDK5 ships HolovizOp as holoscan::visualization::op_holoviz (holoscan-visualization
-  # package; earlier main-5x builds exported it as holoscan::operators::holoviz).
-  # The HSDK5-ported examples link holoscan::visualization::op_holoviz, so only that target (or
-  # its earlier name, aliased to it) turns HOLOLINK_HAS_VIZ on.
-  if(TARGET holoscan::operators::holoviz AND NOT TARGET holoscan::visualization::op_holoviz)
-    add_library(holoscan::visualization::op_holoviz ALIAS holoscan::operators::holoviz)
-  endif()
-  if(TARGET holoscan::visualization::op_holoviz)
-    set(HOLOLINK_HAS_VIZ ON)
-    message(STATUS "HoloViz found -- building viz-dependent components")
-  else()
-    set(HOLOLINK_HAS_VIZ OFF)
-    message(STATUS "HoloViz not found -- viz-dependent components will be skipped")
-  endif()
-
-  # HolovizOp has no Dear ImGui layer; hololink::ImGuiRenderer drives the HoloViz library's own
-  # ImGui backend (holoviz::imgui::Renderer) directly. It and the signal-generator operators
-  # whose GUIs it renders are gated on that library target.
-  if(TARGET holoscan::visualization::holoviz)
-    set(HOLOLINK_HAS_IMGUI ON)
-    message(STATUS "holoscan::visualization::holoviz found -- building ImGui-dependent components")
-  else()
-    set(HOLOLINK_HAS_IMGUI OFF)
-    message(STATUS "holoscan::visualization::holoviz not found -- ImGui-dependent components will be skipped")
-  endif()
-
   # enabled trace and debug log messages in debug build only
   if(CMAKE_BUILD_TYPE STREQUAL "Release")
     add_compile_definitions(HOLOSCAN_LOG_ACTIVE_LEVEL=2)
@@ -208,6 +146,26 @@ endif()
 if(NOT CMAKE_INSTALL_INCLUDEDIR)
   set(CMAKE_INSTALL_INCLUDEDIR include)
 endif()
+
+# C++ warnings (both enabled/disabled set)
+set(HOLOLINK_CXX_WARNINGS
+    -Wall -Wformat=2 -Wformat-security -Wchar-subscripts -Wparentheses -Wtrigraphs -Wpointer-arith
+    -Wmain -Wreturn-type -Wmultichar -Wunused -Wmissing-braces -Wstrict-aliasing -Waddress
+    -Wno-sign-compare -Wno-switch -Wno-comment -Wno-reorder -Wno-class-memaccess
+    -Wno-unused-local-typedefs -Wno-unused-result -Wno-format-nonliteral)
+
+# C++ warnings to errors - elevate selected warnings (off by default).
+option(HOLOLINK_CXX_WARNINGS_AS_ERRORS "Turn selected C++ warnings into errors" OFF)
+if(HOLOLINK_CXX_WARNINGS_AS_ERRORS)
+  list(APPEND HOLOLINK_CXX_WARNINGS
+      -Werror=format -Werror=format-security -Werror=char-subscripts -Werror=parentheses
+      -Werror=trigraphs -Werror=pointer-arith -Werror=main -Werror=return-type -Werror=multichar
+      -Werror=unused -Werror=missing-braces -Werror=strict-aliasing -Werror=address)
+endif()
+
+foreach(hololink_warning IN LISTS HOLOLINK_CXX_WARNINGS)
+  add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:${hololink_warning}>")
+endforeach()
 
 # Add subdirectories based on the build options
 add_subdirectory(src)

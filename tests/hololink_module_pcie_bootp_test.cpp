@@ -18,7 +18,7 @@
 /*
  * Pins the hololink_pcie kernel driver's bootp announcement to the host parser, without a
  * kernel: the 300-byte payload is built with the very inline filler the driver uses
- * (hololink_pcie_bootp.h, the module's copy of the driver's layout header), sent to
+ * (hololink_pcie_bootp.h, the driver's own header in src/ehsb/kmod/include), sent to
  * the Adapter's bootp listener over loopback as the driver's netif_rx() frame arrives (a UDP
  * broadcast to 127.255.255.255:<port>, which needs SO_BROADCAST from userspace and reaches the
  * listener because it binds INADDR_ANY; with one difference: the driver sources the datagram
@@ -31,7 +31,7 @@
  *     IPv4 source, client_ip_address = the BDF as a dotted quad, transaction_id, fpga_uuid,
  *     hsb_ip_version, data_plane, enum_version, compat_id, packet count, serial (placeholder or
  *     DSN) -- and nothing PCIe-specific: no BDF text, no vendor tail;
- *  2. through the real hsb_pcie module .so: its update_metadata renders the BDF from chaddr into
+ *  2. through the real cpnxversa_100 module .so: its update_metadata renders the BDF from chaddr into
  *     peer_ip / mac_id / hardware_address_text and decodes the vendor tail (ptp_timestamp_s/ns,
  *     bootp_psn, bootp_status) before Adapter::wait_for_channel("0005:01:00.0") resolves; the
  *     module stamps the pcie_* fields, keeps a DSN serial and replaces the placeholder.
@@ -69,7 +69,7 @@ using hololink::module::EnumerationMetadata;
 constexpr std::uint32_t TEST_PORT = 18277; // not 12267: real boards on the bench must not reach us
 constexpr const char* BDF = "0005:01:00.0";
 constexpr const char* BDF_DOTTED = "0.5.1.0";
-// The hsb_pcie module's UUID (the board's read-only UUID), in the driver's byte order.
+// The cpnxversa_100 module's UUID (the board's read-only UUID), in the driver's byte order.
 constexpr std::uint8_t BOARD_UUID[16] = {
     0x58, 0xc1, 0x41, 0x9b, 0x1e, 0x7a, 0x41, 0x20, 0x95, 0xfd, 0x4e, 0xfc, 0x15, 0x61, 0x87, 0xc1
 };
@@ -383,7 +383,7 @@ TEST_F(KernelBootp, WaitForChannelResolvesTheBdfThroughTheModule)
     EXPECT_EQ(md.get<std::string>("serial_number"), std::string("pcie-") + BDF) << "placeholder replaced";
     EXPECT_EQ(md.get<std::string>("pcie_serial_source"), "bdf");
     EXPECT_EQ(md.get<std::string>("transport"), "pcie");
-    EXPECT_EQ(md.get<std::string>("module_name"), "hsb_pcie");
+    EXPECT_EQ(md.get<std::string>("module_name"), "cpnxversa_100");
     EXPECT_EQ(md.get<std::string>("mac_id"), BDF) << "the hardware address in its htype's convention";
     EXPECT_EQ(md.get<std::string>("hardware_address_text"), BDF);
     EXPECT_EQ(md.get<int64_t>("pcie_domain"), 5);

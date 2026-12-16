@@ -58,7 +58,7 @@ private:
         void (*restorer)();
         unsigned long mask;
     };
-    static constexpr std::array<int, 2> kSignals { SIGINT, SIGTERM };
+    static constexpr std::array<int, 2> kSignals { { SIGINT, SIGTERM } };
     // Declared first: held from before the dispositions are saved until after they're restored.
     std::unique_lock<std::mutex> lock_;
     std::array<KernelSigaction, 2> dispositions_ {};

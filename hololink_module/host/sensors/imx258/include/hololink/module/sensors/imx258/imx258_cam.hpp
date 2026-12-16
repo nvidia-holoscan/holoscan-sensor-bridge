@@ -33,7 +33,7 @@ namespace hololink::module::sensors::imx258 {
  * CAM_I2C_BUS 1). Register I/O goes through `hololink->get_i2c(bus,
  * address)` under the per-board I2C lock; there is no I2C expander and
  * no oscillator -- the sensor's reference clock is board-supplied. The
- * I2C controller's 400 kHz timing is programmed by the hsb_pcie module
+ * I2C controller's 400 kHz timing is programmed by the cpnxversa_100 module
  * (in its start()), not by this driver. The driver is pure I2C: the
  * receiver data path is the application's concern.
  *

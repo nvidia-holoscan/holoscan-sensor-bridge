@@ -2625,7 +2625,10 @@ public:
         // I2C_BUSY may be armed from the moment the packet below is sent, even if
         // we never see its response.  Unless we reach I2C_DONE and clear it
         // ourselves, disarm it on every exit, or it keeps stalling APB accesses
-        // and the device stops answering any command.
+        // and the device stops answering any command. The guard only starts
+        // once that packet has gone out: if the send itself throws, nothing
+        // armed the event, and issuing a disarm would put another write on a
+        // control plane that just failed to take one.
         class I2cBusyGuard {
         public:
             explicit I2cBusyGuard(Hololink& hololink)
@@ -2645,16 +2648,18 @@ public:
                 try {
                     hololink_.clear_apb_event(Hololink::Event::I2C_BUSY);
                 } catch (const std::exception& e) {
-                    HSB_LOG_DEBUG("Unable to disarm I2C_BUSY: {}", e.what());
+                    HSB_LOG_ERROR("Unable to disarm I2C_BUSY: {}", e.what());
                 }
             }
+            void arm() { armed_ = true; }
             void dismiss() { armed_ = false; }
 
         private:
             Hololink& hololink_;
-            bool armed_ = true;
+            bool armed_ = false;
         } i2c_busy_guard(hololink_);
         write_uint32(write_data);
+        i2c_busy_guard.arm();
         // Poll until done.  Future version will have an event packet too.
         uint32_t value;
         while (true) {
@@ -3554,45 +3559,50 @@ void Hololink::async_event_thread()
         }
         HSB_LOG_DEBUG("async_event_thread received {} bytes from={} interrupt_active={:#x} interrupt_state={:#x} timestamp_s={}, timestamp_ns={}.", received.size(), peer_ip, interrupt_active, interrupt_state, timestamp_s, timestamp_ns);
 
-        // Notify any registered async event listeners.
-        std::vector<std::shared_ptr<AsyncEventListener>> listeners;
-        {
-            std::lock_guard<std::mutex> lock(async_event_listeners_mutex_);
-            listeners = async_event_listeners_;
+        dispatch_async_event(interrupt_active, interrupt_state, timestamp_s, timestamp_ns);
+    }
+}
+
+void Hololink::dispatch_async_event(uint32_t interrupt_active, uint32_t interrupt_state, uint64_t timestamp_s, uint32_t timestamp_ns)
+{
+    // Notify any registered async event listeners.
+    std::vector<std::shared_ptr<AsyncEventListener>> listeners;
+    {
+        std::lock_guard<std::mutex> lock(async_event_listeners_mutex_);
+        listeners = async_event_listeners_;
+    }
+    for (const auto& listener : listeners) {
+        if (!listener) {
+            continue;
         }
-        for (const auto& listener : listeners) {
-            if (!listener) {
-                continue;
-            }
-            try {
-                // Call appropriate callbacks for each event based on interrupt_state.
+        try {
+            // Call appropriate callbacks for each event based on interrupt_state.
 
-                // Call GPIO callback if GPIO is active
-                if (interrupt_active & (1U << static_cast<uint32_t>(Event::GPIO0))) {
-                    listener->on_gpio0_event(interrupt_state, timestamp_s, timestamp_ns);
-                }
-                if (interrupt_active & (1U << static_cast<uint32_t>(Event::GPIO1))) {
-                    listener->on_gpio1_event(interrupt_state, timestamp_s, timestamp_ns);
-                }
-
-                // For frame events, we still check interrupt_active to only notify on transitions
-                if (interrupt_active & (1U << static_cast<uint32_t>(Event::SIF_0_FRAME_START))) {
-                    listener->on_sif0_frame_start_event(interrupt_state, timestamp_s, timestamp_ns);
-                }
-                if (interrupt_active & (1U << static_cast<uint32_t>(Event::SIF_0_FRAME_END))) {
-                    listener->on_sif0_frame_end_event(interrupt_state, timestamp_s, timestamp_ns);
-                }
-                if (interrupt_active & (1U << static_cast<uint32_t>(Event::SIF_1_FRAME_START))) {
-                    listener->on_sif1_frame_start_event(interrupt_state, timestamp_s, timestamp_ns);
-                }
-                if (interrupt_active & (1U << static_cast<uint32_t>(Event::SIF_1_FRAME_END))) {
-                    listener->on_sif1_frame_end_event(interrupt_state, timestamp_s, timestamp_ns);
-                }
-            } catch (const std::exception& e) {
-                HSB_LOG_ERROR("async_event_thread listener exception: {}", e.what());
-            } catch (...) {
-                HSB_LOG_ERROR("async_event_thread listener unknown exception.");
+            // Call GPIO callback if GPIO is active
+            if (interrupt_active & (1U << static_cast<uint32_t>(Event::GPIO0))) {
+                listener->on_gpio0_event(interrupt_state, timestamp_s, timestamp_ns);
             }
+            if (interrupt_active & (1U << static_cast<uint32_t>(Event::GPIO1))) {
+                listener->on_gpio1_event(interrupt_state, timestamp_s, timestamp_ns);
+            }
+
+            // For frame events, we still check interrupt_active to only notify on transitions
+            if (interrupt_active & (1U << static_cast<uint32_t>(Event::SIF_0_FRAME_START))) {
+                listener->on_sif0_frame_start_event(interrupt_state, timestamp_s, timestamp_ns);
+            }
+            if (interrupt_active & (1U << static_cast<uint32_t>(Event::SIF_0_FRAME_END))) {
+                listener->on_sif0_frame_end_event(interrupt_state, timestamp_s, timestamp_ns);
+            }
+            if (interrupt_active & (1U << static_cast<uint32_t>(Event::SIF_1_FRAME_START))) {
+                listener->on_sif1_frame_start_event(interrupt_state, timestamp_s, timestamp_ns);
+            }
+            if (interrupt_active & (1U << static_cast<uint32_t>(Event::SIF_1_FRAME_END))) {
+                listener->on_sif1_frame_end_event(interrupt_state, timestamp_s, timestamp_ns);
+            }
+        } catch (const std::exception& e) {
+            HSB_LOG_ERROR("async event listener exception: {}", e.what());
+        } catch (...) {
+            HSB_LOG_ERROR("async event listener unknown exception.");
         }
     }
 }

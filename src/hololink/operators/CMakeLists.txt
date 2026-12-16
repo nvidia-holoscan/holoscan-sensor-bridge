@@ -170,22 +170,15 @@ endif() # HOLOLINK_BUILD_ROCE
 add_subdirectory(sub_frame_combiner)
 add_subdirectory(udp_transmitter)
 
-# The signal-generator operators draw their GUIs into hololink::ImGuiRenderer, which needs the
-# HoloViz library (see HOLOLINK_HAS_IMGUI in the top-level CMakeLists.txt).
-if(HOLOLINK_HAS_IMGUI)
-  add_subdirectory(iq_dec)
-  add_subdirectory(iq_enc)
-  add_subdirectory(sig_gen)
-  add_subdirectory(sig_viewer)
-endif() # HOLOLINK_HAS_IMGUI
+# The signal-generator operators draw their GUIs into hololink::ImGuiRenderer.
+add_subdirectory(iq_dec)
+add_subdirectory(iq_enc)
+add_subdirectory(sig_gen)
+add_subdirectory(sig_viewer)
 
 # SubFrameVisualizerOp drives the HSDK5 HoloViz library directly
 # (holoscan::visualization::holoviz, from the SDK's visualization component).
-if(TARGET holoscan::visualization::holoviz)
-  add_subdirectory(sub_frame_visualizer)
-else()
-  message(STATUS "holoscan::visualization::holoviz not found -- sub_frame_visualizer (HSDK5) will be skipped")
-endif()
+add_subdirectory(sub_frame_visualizer)
 
 # ---------------------------------------------------------------------------
 # operator_catalog — installs the HSDK5 authoring-registry rows (see
@@ -255,17 +248,13 @@ if(HOLOLINK_BUILD_ARGUS_ISP)
   target_compile_definitions(operator_catalog PUBLIC HOLOLINK_BUILD_ARGUS_ISP)
 endif()
 
-# The signal-generator operators' registrations, compiled in when they're built (see
-# HOLOLINK_HAS_IMGUI above). PUBLIC: see the HOLOLINK_BUILD_FUSA comment above.
-if(HOLOLINK_HAS_IMGUI)
-  target_link_libraries(operator_catalog PUBLIC
-    hololink::gui_renderer
-    hololink::operators::iq_dec
-    hololink::operators::iq_enc
-    hololink::operators::sig_gen
-    hololink::operators::sig_viewer)
-  target_compile_definitions(operator_catalog PUBLIC HOLOLINK_HAS_IMGUI)
-endif()
+# The signal-generator operators' registrations. PUBLIC: see the HOLOLINK_BUILD_FUSA comment above.
+target_link_libraries(operator_catalog PUBLIC
+  hololink::gui_renderer
+  hololink::operators::iq_dec
+  hololink::operators::iq_enc
+  hololink::operators::sig_gen
+  hololink::operators::sig_viewer)
 
 set_target_properties(operator_catalog PROPERTIES EXPORT_NAME operators::operator_catalog)
 install(TARGETS operator_catalog

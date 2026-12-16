@@ -1,0 +1,216 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 860" width="1100" height="860" font-family="IBM Plex Sans, Helvetica, Arial, sans-serif" role="img" aria-label="Dependency graph of a hololink board module on an IGX Thor with Holoscan SDK 5.0 after an experiment: two explicit instantiation declarations for members of std::unordered_set&lt;unsigned long&gt; make the module stop defining those members, the linker binds them to libholoscan_core.so.5 because it precedes libstdc++ on the link line, and DT_NEEDED grows by libholoscan_core.so.5 plus its fan-out. A panel shows the added code and why plain container use cannot cause this.">
+  <defs>
+    <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+    <marker id="arrw" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#c2871e"/>
+    </marker>
+  </defs>
+  <rect width="1100" height="860" fill="#ffffff"/>
+  <g fill="none" stroke="currentColor" stroke-width="1.2" style="color: #1b2420">
+    <!-- column headers -->
+    <g fill="currentColor" stroke="none" font-size="11" font-weight="600" letter-spacing=".06em" style="color: #5d6b64">
+      <text x="20" y="24">HOST PROCESS</text>
+      <text x="300" y="24">MODULE .so (after the experiment)</text>
+      <text x="580" y="24">DT_NEEDED · first level</text>
+      <text x="850" y="24">DT_NEEDED · second level</text>
+    </g>
+
+    <!-- host process -->
+    <rect x="20" y="40" width="230" height="150" rx="6"/>
+    <g fill="currentColor" stroke="none" font-size="12">
+      <text x="32" y="62" font-weight="600">Adapter::load_so()</text>
+      <text x="32" y="80" font-family="IBM Plex Mono, monospace" font-size="10">dlopen(path, RTLD_NOW|RTLD_LOCAL)</text>
+      <text x="32" y="98" font-family="IBM Plex Mono, monospace" font-size="10">dlsym hololink_module_get_abi_check</text>
+      <text x="32" y="114" font-family="IBM Plex Mono, monospace" font-size="10">dlsym hololink_module_init</text>
+      <text x="32" y="140" style="fill: #5d6b64" font-size="11">adapter_enumerator links only</text>
+      <text x="32" y="155" style="fill: #5d6b64" font-size="11">libstdc++ / libgcc_s / libc, so</text>
+      <text x="32" y="170" style="fill: #5d6b64" font-size="11">nothing below is pre-loaded.</text>
+    </g>
+
+    <!-- module box -->
+    <rect x="300" y="40" width="240" height="392" rx="6"/>
+    <g fill="currentColor" stroke="none" font-size="12">
+      <text x="312" y="62" font-weight="600">hololink_889b7ce3-…_2603.so</text>
+      <text x="312" y="80" style="fill: #5d6b64" font-size="11">statically absorbed archives:</text>
+    </g>
+    <g font-size="11" font-family="IBM Plex Mono, monospace">
+      <rect x="312" y="90" width="216" height="20" rx="3" style="stroke: #d5ddd9"/>
+      <text x="320" y="104" fill="currentColor" stroke="none">libhololink_module_runtime.a</text>
+      <rect x="312" y="114" width="216" height="20" rx="3" style="stroke: #c2871e"/>
+      <text x="320" y="128" fill="currentColor" stroke="none">libhololink_module_core.a</text>
+      <text x="494" y="128" fill="#c2871e" stroke="none" font-family="IBM Plex Sans, sans-serif" font-size="9.5">+1 TU</text>
+      <rect x="312" y="138" width="216" height="20" rx="3" style="stroke: #d5ddd9"/>
+      <text x="320" y="152" fill="currentColor" stroke="none">libroce_receiver.a</text>
+      <rect x="312" y="162" width="216" height="20" rx="3" style="stroke: #d5ddd9"/>
+      <text x="320" y="176" fill="currentColor" stroke="none">libhololink_core.a</text>
+      <rect x="312" y="186" width="216" height="20" rx="3" style="stroke: #d5ddd9"/>
+      <text x="320" y="200" fill="currentColor" stroke="none">libhololink.a</text>
+      <rect x="312" y="210" width="216" height="20" rx="3" style="stroke: #d5ddd9"/>
+      <text x="320" y="224" fill="currentColor" stroke="none">libhololink_sensor.a</text>
+    </g>
+    <g fill="currentColor" stroke="none" font-size="11" xml:space="preserve">
+      <text x="312" y="252" style="fill: #5d6b64">left undefined by the extern templates:</text>
+      <text x="312" y="268" font-family="IBM Plex Mono, monospace" font-size="10">T::_M_insert_unique_node(size_type,</text>
+      <text x="312" y="281" font-family="IBM Plex Mono, monospace" font-size="9.5">    __hash_code, __node_ptr, size_type)</text>
+      <text x="312" y="294" font-family="IBM Plex Mono, monospace" font-size="10">T::~_Hashtable()</text>
+      <text x="312" y="312" style="fill: #5d6b64" font-size="10.5">exported by libholoscan_core.so.5 (weak),</text>
+      <text x="312" y="326" style="fill: #5d6b64" font-size="10.5">not exported by libstdc++.so.6</text>
+      <text x="312" y="348" style="fill: #5d6b64">RUNPATH unchanged:</text>
+      <text x="312" y="362" font-family="IBM Plex Mono, monospace" font-size="10.5">/usr/local/cuda-13.0/targets/</text>
+      <text x="312" y="376" font-family="IBM Plex Mono, monospace" font-size="10.5">sbsa-linux/lib</text>
+      <text x="312" y="398" style="fill: #5d6b64" font-size="10.5">dlopen OK; 26 objects mapped, 20 before.</text>
+      <text x="312" y="412" style="fill: #5d6b64" font-size="10.5">No test on internal flags the new NEEDED.</text>
+    </g>
+
+    <!-- dlopen arrow -->
+    <line x1="250" y1="115" x2="298" y2="115" marker-end="url(#arr)"/>
+    <text x="274" y="108" fill="currentColor" stroke="none" font-size="10.5" text-anchor="middle">dlopen</text>
+
+    <!-- first level: Holoscan core, now a real DT_NEEDED -->
+    <g style="color: #c2871e">
+      <rect x="580" y="40" width="230" height="84" rx="6" stroke="currentColor"/>
+      <g fill="currentColor" stroke="none" font-size="12">
+        <text x="592" y="60" font-weight="600">Holoscan SDK 5.0.0</text>
+        <text x="592" y="78" font-family="IBM Plex Mono, monospace" font-size="11">libholoscan_core.so.5</text>
+        <text x="592" y="94" font-size="10.5">/usr/lib/aarch64-linux-gnu · ld.so.cache</text>
+        <text x="592" y="110" font-size="10">satisfies 2 of the module's 276 imports</text>
+      </g>
+      <line x1="540" y1="82" x2="578" y2="82" stroke="currentColor" marker-end="url(#arrw)"/>
+      <text x="559" y="75" fill="currentColor" stroke="none" font-size="10" text-anchor="middle">NEEDED</text>
+    </g>
+
+    <!-- first level: ibverbs -->
+    <rect x="580" y="140" width="230" height="64" rx="6"/>
+    <g fill="currentColor" stroke="none" font-size="12">
+      <text x="592" y="160" font-weight="600">rdma-core 2604.0.7</text>
+      <text x="592" y="178" font-family="IBM Plex Mono, monospace" font-size="11">libibverbs.so.1</text>
+      <text x="592" y="194" font-size="10.5" style="fill: #5d6b64">/lib/aarch64-linux-gnu · ld.so.cache</text>
+    </g>
+    <line x1="540" y1="172" x2="578" y2="172" marker-end="url(#arr)"/>
+    <text x="559" y="165" fill="currentColor" stroke="none" font-size="10" text-anchor="middle">NEEDED</text>
+
+    <!-- first level: cuda driver -->
+    <rect x="580" y="220" width="230" height="64" rx="6"/>
+    <g fill="currentColor" stroke="none" font-size="12">
+      <text x="592" y="240" font-weight="600">NVIDIA driver 580.00 (L4T 38.5.1)</text>
+      <text x="592" y="258" font-family="IBM Plex Mono, monospace" font-size="11">libcuda.so.1</text>
+      <text x="592" y="274" font-size="10.5" style="fill: #5d6b64">/usr/lib/aarch64-linux-gnu/nvidia · ld.so.conf.d</text>
+    </g>
+    <line x1="540" y1="252" x2="578" y2="252" marker-end="url(#arr)"/>
+
+    <!-- first level: toolchain -->
+    <rect x="580" y="300" width="230" height="112" rx="6"/>
+    <g fill="currentColor" stroke="none" font-size="12">
+      <text x="592" y="320" font-weight="600">glibc 2.39 · GCC 13 runtime</text>
+      <text x="592" y="338" font-family="IBM Plex Mono, monospace" font-size="11">libstdc++.so.6 · libgcc_s.so.1</text>
+      <text x="592" y="354" font-family="IBM Plex Mono, monospace" font-size="11">libm.so.6 · libc.so.6</text>
+      <text x="592" y="370" font-family="IBM Plex Mono, monospace" font-size="11">ld-linux-aarch64.so.1</text>
+      <text x="592" y="390" font-size="10.5" style="fill: #5d6b64">libstdc++ is last on the link line and</text>
+      <text x="592" y="404" font-size="10.5" style="fill: #5d6b64">shares 0 exported symbols with Holoscan</text>
+    </g>
+    <line x1="540" y1="330" x2="578" y2="350" marker-end="url(#arr)"/>
+
+    <!-- second level: Holoscan fan-out -->
+    <g style="color: #c2871e">
+      <rect x="850" y="40" width="230" height="126" rx="6" stroke="currentColor"/>
+      <g fill="currentColor" stroke="none" font-size="10.5" font-family="IBM Plex Mono, monospace">
+        <text x="862" y="60" font-family="IBM Plex Sans, sans-serif" font-size="12" font-weight="600">via libholoscan_core only</text>
+        <text x="862" y="78">libcudart.so.13</text>
+        <text x="862" y="94">libholoscan_logger.so.5</text>
+        <text x="862" y="110" font-size="10">libholomq.so.5 · libiceoryx2_cxx.so</text>
+        <text x="862" y="126">libiceoryx2_ffi_c.so</text>
+        <text x="862" y="144" font-family="IBM Plex Sans, sans-serif">$ORIGIN = /usr/lib/aarch64-linux-gnu</text>
+        <text x="862" y="158" font-family="IBM Plex Sans, sans-serif">cudart via ld.so.conf; no further fan-out</text>
+      </g>
+      <line x1="810" y1="82" x2="848" y2="82" stroke="currentColor" marker-end="url(#arrw)"/>
+    </g>
+
+    <!-- second level: libnl -->
+    <rect x="850" y="180" width="230" height="80" rx="6"/>
+    <g fill="currentColor" stroke="none" font-size="12">
+      <text x="862" y="200" font-weight="600">libnl3 3.7.0</text>
+      <text x="862" y="218" font-family="IBM Plex Mono, monospace" font-size="11">libnl-3.so.200</text>
+      <text x="862" y="234" font-family="IBM Plex Mono, monospace" font-size="11">libnl-route-3.so.200</text>
+      <text x="862" y="250" font-size="10.5" style="fill: #5d6b64">ld.so.cache · dependency of rdma-core</text>
+    </g>
+    <line x1="810" y1="165" x2="848" y2="215" marker-end="url(#arr)"/>
+
+    <!-- second level: mlx5 provider note -->
+    <rect x="850" y="272" width="230" height="80" rx="6" style="stroke: #d5ddd9"/>
+    <g fill="currentColor" stroke="none" font-size="12">
+      <text x="862" y="292" font-weight="600" style="fill: #5d6b64">at runtime, not at dlopen</text>
+      <text x="862" y="310" font-family="IBM Plex Mono, monospace" font-size="11">libmlx5-rdmav59.so</text>
+      <text x="862" y="326" font-size="10.5" style="fill: #5d6b64">ibverbs provider, loaded on device open</text>
+      <text x="862" y="342" font-size="10.5" style="fill: #5d6b64">/usr/lib/aarch64-linux-gnu/libibverbs/</text>
+    </g>
+    <line x1="810" y1="195" x2="848" y2="310" stroke-dasharray="3 3" marker-end="url(#arr)"/>
+
+    <!-- second level: Tegra resource manager (unchanged, condensed) -->
+    <rect x="850" y="364" width="230" height="76" rx="6"/>
+    <g fill="currentColor" stroke="none" font-size="12">
+      <text x="862" y="384" font-weight="600">Tegra RM (nvidia-l4t-core 38.5.1)</text>
+      <text x="862" y="402" font-family="IBM Plex Mono, monospace" font-size="10">libnvrm_gpu · libnvrm_mem (+7 more)</text>
+      <text x="862" y="418" font-size="10.5" style="fill: #5d6b64">/usr/lib/aarch64-linux-gnu/nvidia · ld.so.conf.d</text>
+      <text x="862" y="432" font-size="10.5" style="fill: #5d6b64">unchanged from figure 1</text>
+    </g>
+    <line x1="810" y1="262" x2="848" y2="395" marker-end="url(#arr)"/>
+
+    <!-- what was added -->
+    <rect x="20" y="456" width="1060" height="250" rx="6" fill="#f6f8f7" style="stroke: #d5ddd9"/>
+    <g fill="currentColor" stroke="none">
+      <text x="32" y="476" font-size="11" font-weight="600" letter-spacing=".06em" style="fill: #5d6b64">WHAT WAS ADDED · hololink_module/module/core/hololink_default.cpp (libhololink_module_core.a, so every module absorbs it)</text>
+      <g font-family="IBM Plex Mono, monospace" font-size="10.5" xml:space="preserve">
+        <text x="32" y="496">#include &lt;unordered_set&gt;</text>
+        <text x="32" y="509">using T = std::_Hashtable&lt;unsigned long, unsigned long, std::allocator&lt;unsigned long&gt;,</text>
+        <text x="32" y="522">    std::__detail::_Identity, std::equal_to&lt;unsigned long&gt;, std::hash&lt;unsigned long&gt;,</text>
+        <text x="32" y="535">    std::__detail::_Mod_range_hashing, std::__detail::_Default_ranged_hash,</text>
+        <text x="32" y="548">    std::__detail::_Prime_rehash_policy,</text>
+        <text x="32" y="561">    std::__detail::_Hashtable_traits&lt;false, true, true&gt;&gt;;</text>
+        <text x="32" y="574">// T is exactly the class that std::unordered_set&lt;unsigned long&gt; wraps</text>
+        <text x="32" y="587" fill="#c2871e">extern template T::iterator T::_M_insert_unique_node(T::size_type, T::__hash_code,</text>
+        <text x="32" y="600" fill="#c2871e">                                                     T::__node_ptr, T::size_type);</text>
+        <text x="32" y="613" fill="#c2871e">extern template T::~_Hashtable();   // written out in full in the source</text>
+        <text x="32" y="626">std::size_t count_distinct_ids(const unsigned long* ids, std::size_t count) {</text>
+        <text x="32" y="639">    std::unordered_set&lt;unsigned long&gt; seen;</text>
+        <text x="32" y="652">    for (std::size_t i = 0; i &lt; count; ++i) seen.insert(ids[i]);</text>
+        <text x="32" y="665">    return seen.size();</text>
+        <text x="32" y="678">}</text>
+        <text x="32" y="695" font-family="IBM Plex Sans, sans-serif" font-size="10.5" style="fill: #5d6b64">T is named ExperimentTable in the source. Nothing in the added code names Holoscan.</text>
+      </g>
+      <g font-size="11">
+        <text x="600" y="496" font-weight="600">Why the linker binds it to Holoscan</text>
+        <text x="600" y="514">Plain use (control): GCC emits every member in the TU, 21 local + 9 weak</text>
+        <text x="600" y="529">definitions, 0 imports. A definition in a regular object always beats one</text>
+        <text x="600" y="544">in a shared library, so DT_NEEDED stays exactly as in figure 1.</text>
+        <text x="600" y="562">With the two extern templates the TU leaves 2 undefined references. ld</text>
+        <text x="600" y="577">binds each to the first shared library on the link line that exports it:</text>
+        <text x="600" y="592">libholoscan_core.so.5.0.0 is entry 19 of the line, -lstdc++ comes last and</text>
+        <text x="600" y="607">exports none of the 172 std:: instantiations Holoscan does. --as-needed</text>
+        <text x="600" y="622">keeps any library that satisfied even one symbol.</text>
+        <text x="600" y="640">The realistic spelling, class-level (extern template class T;), also removed</text>
+        <text x="600" y="655">9 members that no library exports: DT_NEEDED grew the same way and</text>
+        <text x="600" y="670">dlopen failed with an undefined std::_Hashtable symbol.</text>
+      </g>
+    </g>
+
+    <!-- legend -->
+    <g font-size="11" fill="currentColor" stroke="none">
+      <line x1="300" y1="730" x2="340" y2="730" stroke="currentColor" marker-end="url(#arr)"/>
+      <text x="348" y="734">DT_NEEDED, resolved by the dynamic linker before dlopen returns</text>
+      <line x1="300" y1="754" x2="340" y2="754" stroke="#c2871e" marker-end="url(#arrw)"/>
+      <text x="348" y="758">DT_NEEDED created by the experiment: a std:: member the module stopped defining, bound to the first library that exports it</text>
+      <line x1="300" y1="778" x2="340" y2="778" stroke="currentColor" stroke-dasharray="3 3" marker-end="url(#arr)"/>
+      <text x="348" y="782">loaded lazily by a dependency at first use; a missing file here fails later, not at dlopen</text>
+    </g>
+
+    <!-- provenance -->
+    <g font-size="10" fill="currentColor" stroke="none" style="color: #5d6b64">
+      <text x="20" y="806">Measured 2026-11-07 on an NVIDIA IGX Thor Developer Kit · Ubuntu 24.04.5 · hololink branch internal @ 130428248 plus the one-file experiment above (not committed, reverted afterwards)</text>
+      <text x="20" y="821">build/: default cmake options, no CMAKE_BUILD_TYPE · Holoscan SDK 5.0.0 (holoscan-core-cuda-13 .deb) · CUDA 13.0 (cuda-cudart-13-0 13.0.48) · gcc 13.3 · binutils 2.42 · cmake 4.4.3</text>
+      <text x="20" y="836">module measured: hololink_889b7ce3-65a5-4247-8b05-4ff1904c3359_2603.so (hsb_lite), 4.5 MB; figure 1 shows the same module before the experiment, with the same RUNPATH and symbol-version floors</text>
+      <text x="20" y="851">Why a plain std::unordered_map cannot do this: the three Holoscan libraries export 0 symbols in common with libstdc++.so.6, and every template instantiation a module uses is defined inside the module itself.</text>
+    </g>
+  </g>
+</svg>

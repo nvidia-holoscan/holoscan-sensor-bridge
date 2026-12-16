@@ -85,7 +85,7 @@ public:
 
     holoscan::expected<void, holoscan::Error> compute(holoscan::ExecutionContext& context) override
     {
-        const std::array<int64_t, 1> shape { static_cast<int64_t>(data_->size()) };
+        const std::array<int64_t, 1> shape { { static_cast<int64_t>(data_->size()) } };
         auto loan = output.allocate_tensor(holoscan::TensorLoanRequest { .shape = shape, .dtype = kFloat32 });
         if (!loan)
             return holoscan::make_unexpected(std::move(loan).error());

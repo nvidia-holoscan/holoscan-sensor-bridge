@@ -236,7 +236,7 @@ public:
             return {};
         }
 
-        const std::array<int64_t, 3> out_shape { height, width, 3 };
+        const std::array<int64_t, 3> out_shape { { height, width, 3 } };
         auto loan = output.allocate_tensor(holoscan::TensorLoanRequest {
             .shape = out_shape,
             .dtype = DLDataType { static_cast<uint8_t>(kDLUInt), 8, 1 },

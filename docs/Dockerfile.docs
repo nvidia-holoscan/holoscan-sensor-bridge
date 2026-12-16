@@ -21,6 +21,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 RUN npm install -g fern-api@5.74.1 pnpm
 
+# Honor library-relative INPUT/EXCLUDE settings from the reviewed Doxyfiles.
+# Keep generation independent of changes to the upstream latest tag.
+ENV FERN_CPP_PARSER_IMAGE=fernenterprise/fern-cpp-library-docs-parser@sha256:a664f131cf4d279affded7d0dda7def1abc15149ca2b4c125d9d293857f19f04
+# Fern forces AMD64 for its latest C++ parser; keep that with a digest pin.
+ENV DOCKER_DEFAULT_PLATFORM=linux/amd64
+
 # Fern's local library parser runs as a sibling container through the Docker
 # daemon supplied by the host or Jenkins dind environment.
 COPY --from=docker-cli /usr/local/bin/docker /usr/local/bin/docker

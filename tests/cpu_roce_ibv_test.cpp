@@ -355,8 +355,9 @@ TEST(Context, OpenedDeviceAnswersPortQueries)
     // can be empty.
     const ::ibv_port_attr port_attributes = context.query_port(1);
     EXPECT_NE(port_attributes.state, IBV_PORT_NOP);
-    if (port_attributes.gid_tbl_len > 0)
+    if (port_attributes.gid_tbl_len > 0) {
         EXPECT_NO_THROW((void)context.query_gid(1, 0));
+    }
 }
 
 TEST(Context, RoceDeviceExposesGidIndexAndHostInterface)

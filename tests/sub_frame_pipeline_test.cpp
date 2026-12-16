@@ -1504,8 +1504,8 @@ namespace {
                     pixels[col] = block_value(frame, row, col);
                 }
             }
-            const std::array<int64_t, 3> shape { kPaddedHeight, kPaddedWidth, 1 };
-            const std::array<int64_t, 3> strides { kRowPitch, 2, 2 };
+            const std::array<int64_t, 3> shape { { kPaddedHeight, kPaddedWidth, 1 } };
+            const std::array<int64_t, 3> strides { { kRowPitch, 2, 2 } };
             auto loan = image.allocate_tensor(holoscan::TensorLoanRequest {
                 .shape = shape, .dtype = DLDataType { kDLUInt, 16, 1 }, .byte_strides = holoscan::TensorByteStridesSpan { strides } });
             if (!loan) {

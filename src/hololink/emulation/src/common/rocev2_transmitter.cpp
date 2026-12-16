@@ -97,7 +97,7 @@ void update_packet_headers(RoCEv2Ctxt* rocev2_ctxt)
     rocev2_ctxt->dest_addr = {
         .sin_family = AF_INET,
         .sin_port = udp_header->dest,
-        .sin_addr = ip_header->daddr,
+        .sin_addr = { ip_header->daddr },
     };
 #endif
 }

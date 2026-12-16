@@ -68,7 +68,6 @@
 #include <hololink/operators/argus_isp/argus_isp.hpp>
 #endif
 
-#ifdef HOLOLINK_HAS_IMGUI
 #include <chrono>
 
 #include <hololink/common/gui_renderer.hpp>
@@ -76,7 +75,6 @@
 #include <hololink/operators/iq_enc/iq_enc_op.hpp>
 #include <hololink/operators/sig_gen/sig_gen_op.hpp>
 #include <hololink/operators/sig_viewer/sig_viewer_op.hpp>
-#endif
 
 namespace hololink::operators {
 namespace {
@@ -338,20 +336,20 @@ namespace {
         return result;
     }
 
-    constexpr std::array<EnumChoice<hololink::csi::BayerFormat>, 4> kBayerFormats {
+    constexpr std::array<EnumChoice<hololink::csi::BayerFormat>, 4> kBayerFormats { {
         EnumChoice<hololink::csi::BayerFormat> { "bggr", hololink::csi::BayerFormat::BGGR },
         EnumChoice<hololink::csi::BayerFormat> { "rggb", hololink::csi::BayerFormat::RGGB },
         EnumChoice<hololink::csi::BayerFormat> { "gbrg", hololink::csi::BayerFormat::GBRG },
         EnumChoice<hololink::csi::BayerFormat> { "grbg", hololink::csi::BayerFormat::GRBG },
-    };
+    } };
 
 #ifdef HOLOLINK_BUILD_FUSA
 
-    constexpr std::array<EnumChoice<hololink::csi::PixelFormat>, 3> kPixelFormats {
+    constexpr std::array<EnumChoice<hololink::csi::PixelFormat>, 3> kPixelFormats { {
         EnumChoice<hololink::csi::PixelFormat> { "raw_8", hololink::csi::PixelFormat::RAW_8 },
         EnumChoice<hololink::csi::PixelFormat> { "raw_10", hololink::csi::PixelFormat::RAW_10 },
         EnumChoice<hololink::csi::PixelFormat> { "raw_12", hololink::csi::PixelFormat::RAW_12 },
-    };
+    } };
 
     // Parses a nested `geometry` assignment group (a dict from Python, or a directly-nested
     // ParameterAssignment span from C++) into a CsiGeometry. Field names match CsiGeometry's own,
@@ -407,7 +405,7 @@ namespace {
     [[nodiscard]] std::span<const ConstructorHandleInput> receiver_handle_inputs()
     {
         // Built at run time: the callback type's descriptor comes from a Holoscan function.
-        static const std::array inputs {
+        static const std::array<ConstructorHandleInput, 3> inputs { {
             ConstructorHandleInput {
                 .name = "data_channel",
                 .description = "The Sensor Bridge data channel to receive from.",
@@ -425,7 +423,7 @@ namespace {
                 .type = &holoscan::authoring::callback_handle_type().descriptor(),
                 .required = false,
             },
-        };
+        } };
         return inputs;
     }
 
@@ -520,9 +518,7 @@ namespace {
     // entirely. Fixed by using make_discovery_data_channel() above instead.
     // ---------------------------------------------------------------------------
 
-    constexpr std::array<std::string_view, 2> kLinuxReceiverRequiredParameters {
-        "frame_size", "frame_context"
-    };
+    constexpr std::array<std::string_view, 2> kLinuxReceiverRequiredParameters { { "frame_size", "frame_context" } };
 
     struct LinuxReceiverRegistrationThunks final
         : holoscan::authoring::ManualOperatorRegistrationThunks<LinuxReceiverOp> {
@@ -616,9 +612,7 @@ namespace {
     // (frame_context/frame_size/trim/receiver_affinity).
     // ---------------------------------------------------------------------------
 
-    constexpr std::array<std::string_view, 3> kLinuxCoeReceiverRequiredParameters {
-        "frame_size", "frame_context", "coe_interface"
-    };
+    constexpr std::array<std::string_view, 3> kLinuxCoeReceiverRequiredParameters { { "frame_size", "frame_context", "coe_interface" } };
 
     struct LinuxCoeReceiverRegistrationThunks final
         : holoscan::authoring::ManualOperatorRegistrationThunks<LinuxCoeReceiverOp> {
@@ -711,9 +705,7 @@ namespace {
     // itself only built under HOLOLINK_BUILD_ROCE -- see src/hololink/operators/CMakeLists.txt.
     // ---------------------------------------------------------------------------
 
-    constexpr std::array<std::string_view, 2> kRoceReceiverRequiredParameters {
-        "frame_size", "frame_context"
-    };
+    constexpr std::array<std::string_view, 2> kRoceReceiverRequiredParameters { { "frame_size", "frame_context" } };
 
     struct RoceReceiverRegistrationThunks final
         : holoscan::authoring::ManualOperatorRegistrationThunks<RoceReceiverOp> {
@@ -955,7 +947,7 @@ namespace {
     // cuda_device_ordinal and drop_incomplete are optional, defaulting like SubFrameCombinerParams.
     // ---------------------------------------------------------------------------
 
-    constexpr std::array<std::string_view, 1> kSubFrameCombinerRequiredParameters { "height" };
+    constexpr std::array<std::string_view, 1> kSubFrameCombinerRequiredParameters { { "height" } };
 
     struct SubFrameCombinerRegistrationThunks final
         : holoscan::authoring::ManualOperatorRegistrationThunks<SubFrameCombinerOp> {
@@ -1277,13 +1269,13 @@ namespace {
 
     [[nodiscard]] std::span<const ConstructorHandleInput> crc_channel_handle_inputs()
     {
-        static const std::array inputs {
+        static const std::array<ConstructorHandleInput, 1> inputs { {
             ConstructorHandleInput {
                 .name = "crc_channel",
                 .description = "The hololink.CrcChannel shared by a ComputeCrcOp and its CheckCrcOp.",
                 .type = &kCrcChannelHandleDescriptor,
             },
-        };
+        } };
         return inputs;
     }
 
@@ -1298,7 +1290,7 @@ namespace {
         return &inputs;
     }
 
-    constexpr std::array<std::string_view, 1> kComputeCrcRequiredParameters { "frame_size" };
+    constexpr std::array<std::string_view, 1> kComputeCrcRequiredParameters { { "frame_size" } };
     constexpr std::array<std::string_view, 0> kCheckCrcRequiredParameters {};
 
     template <typename ComputeCrcOpT>
@@ -1432,7 +1424,6 @@ namespace {
             "hololink.operators.CheckCrcOp", kCheckCrcRequiredParameters);
     }
 
-#ifdef HOLOLINK_HAS_IMGUI
     // ---------------------------------------------------------------------------
     // SignalGeneratorOp / IQEncoderOp / IQDecoderOp / SignalViewerOp -- manual rows: these take
     // constructor arguments (Operator<>, no Params). Their GUI renderer is a live object no parameter
@@ -1445,7 +1436,7 @@ namespace {
         return gui ? hololink::ImGuiRenderer::shared() : nullptr;
     }
 
-    constexpr std::array<std::string_view, 1> kSignalGeneratorRequiredParameters { "samples_count" };
+    constexpr std::array<std::string_view, 1> kSignalGeneratorRequiredParameters { { "samples_count" } };
 
     struct SignalGeneratorRegistrationThunks final
         : holoscan::authoring::ManualOperatorRegistrationThunks<SignalGeneratorOp> {
@@ -1611,7 +1602,7 @@ namespace {
         };
     }
 
-    constexpr std::array<std::string_view, 1> kIQDecoderRequiredParameters { "max_samples" };
+    constexpr std::array<std::string_view, 1> kIQDecoderRequiredParameters { { "max_samples" } };
 
     struct IQDecoderRegistrationThunks final
         : holoscan::authoring::ManualOperatorRegistrationThunks<IQDecoderOp> {
@@ -1748,7 +1739,6 @@ namespace {
             .lifecycle_allow_restart_request = &Thunks::lifecycle_allow_restart_request,
         };
     }
-#endif // HOLOLINK_HAS_IMGUI
 
 } // namespace
 
@@ -1839,14 +1829,12 @@ holoscan::expected<void, holoscan::Error> register_hololink_operator_catalog()
         }
         status = registry.register_operator(argus_isp_row());
 #endif
-#ifdef HOLOLINK_HAS_IMGUI
         for (auto row : { signal_generator_row(), iq_encoder_row(), iq_decoder_row(), signal_viewer_row() }) {
             if (!status) {
                 return status;
             }
             status = registry.register_operator(std::move(row));
         }
-#endif
         return status;
     }();
     if (!manual_rows_status) {

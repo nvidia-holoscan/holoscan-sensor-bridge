@@ -298,18 +298,18 @@ namespace {
     // Mirrors native's own kPixelFormats/kBayerFormats (operator_catalog.cpp), using module's own
     // csi::PixelFormat/BayerFormat (deliberately integer-value-identical to native's by design, but
     // a distinct C++ type, so these tables can't just be reused directly).
-    constexpr std::array<EnumChoice<hololink::module::csi::PixelFormat>, 3> kModulePixelFormats {
+    constexpr std::array<EnumChoice<hololink::module::csi::PixelFormat>, 3> kModulePixelFormats { {
         EnumChoice<hololink::module::csi::PixelFormat> { "raw_8", hololink::module::csi::PixelFormat::RAW_8 },
         EnumChoice<hololink::module::csi::PixelFormat> { "raw_10", hololink::module::csi::PixelFormat::RAW_10 },
         EnumChoice<hololink::module::csi::PixelFormat> { "raw_12", hololink::module::csi::PixelFormat::RAW_12 },
-    };
+    } };
 
-    constexpr std::array<EnumChoice<hololink::module::csi::BayerFormat>, 4> kModuleBayerFormats {
+    constexpr std::array<EnumChoice<hololink::module::csi::BayerFormat>, 4> kModuleBayerFormats { {
         EnumChoice<hololink::module::csi::BayerFormat> { "bggr", hololink::module::csi::BayerFormat::BGGR },
         EnumChoice<hololink::module::csi::BayerFormat> { "rggb", hololink::module::csi::BayerFormat::RGGB },
         EnumChoice<hololink::module::csi::BayerFormat> { "gbrg", hololink::module::csi::BayerFormat::GBRG },
         EnumChoice<hololink::module::csi::BayerFormat> { "grbg", hololink::module::csi::BayerFormat::GRBG },
-    };
+    } };
 
     // Parses a nested `geometry` assignment group (a dict from Python, or a directly-nested
     // ParameterAssignment span from C++) into a module::csi::CsiGeometry. Field names match
@@ -374,7 +374,7 @@ namespace {
     [[nodiscard]] std::span<const ConstructorHandleInput> receiver_handle_inputs()
     {
         // Built at run time: the callback type's descriptor comes from a Holoscan function.
-        static const std::array inputs {
+        static const std::array<ConstructorHandleInput, 3> inputs { {
             kMetadataHandleInput,
             ConstructorHandleInput {
                 .name = "device_start",
@@ -388,11 +388,11 @@ namespace {
                 .type = &holoscan::authoring::callback_handle_type().descriptor(),
                 .required = false,
             },
-        };
+        } };
         return inputs;
     }
 
-    constexpr std::array kHsbControllerHandleInputs {
+    constexpr std::array<ConstructorHandleInput, 3> kHsbControllerHandleInputs { {
         kMetadataHandleInput,
         ConstructorHandleInput {
             .name = "sensor_factory",
@@ -404,7 +404,7 @@ namespace {
             .description = "Builds the data-plane receiver each time the board (re)connects.",
             .type = &kNetworkReceiverFactoryHandleDescriptor,
         },
-    };
+    } };
 
     // The constructor inputs of a row with the given handles and thunks.
     template <typename Thunks>
@@ -470,9 +470,7 @@ namespace {
     // constraint doesn't exist here.
     // ---------------------------------------------------------------------------
 
-    constexpr std::array<std::string_view, 2> kLinuxReceiverRequiredParameters {
-        "frame_size", "frame_context"
-    };
+    constexpr std::array<std::string_view, 2> kLinuxReceiverRequiredParameters { { "frame_size", "frame_context" } };
 
     struct LinuxReceiverRegistrationThunks final
         : holoscan::authoring::ManualOperatorRegistrationThunks<LinuxReceiverOp> {
@@ -566,9 +564,7 @@ namespace {
     // parameter; confirmed by reading roce_receiver_op.hpp directly, not assumed.
     // ---------------------------------------------------------------------------
 
-    constexpr std::array<std::string_view, 2> kRoceReceiverRequiredParameters {
-        "frame_size", "frame_context"
-    };
+    constexpr std::array<std::string_view, 2> kRoceReceiverRequiredParameters { { "frame_size", "frame_context" } };
 
     struct RoceReceiverRegistrationThunks final
         : holoscan::authoring::ManualOperatorRegistrationThunks<RoceReceiverOp> {
@@ -792,9 +788,7 @@ namespace {
     // LinuxReceiverOp(module)'s row using a default-constructed EnumerationMetadata{}.
     // ---------------------------------------------------------------------------
 
-    constexpr std::array<std::string_view, 2> kHsbControllerRequiredParameters {
-        "frame_size", "frame_context"
-    };
+    constexpr std::array<std::string_view, 2> kHsbControllerRequiredParameters { { "frame_size", "frame_context" } };
 
     struct HsbControllerRegistrationThunks final
         : holoscan::authoring::ManualOperatorRegistrationThunks<HsbControllerOp> {

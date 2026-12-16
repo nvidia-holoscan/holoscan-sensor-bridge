@@ -109,6 +109,97 @@ When `ENUM_EEPROM` is undefined, declare the host-indexed MAC array as:
 logic [47:0] mac_addr [`HOST_IF_INST-1:0];
 ```
 
+Use these exact always-present scalar/vector shapes:
+
+```systemverilog
+// The wrapper supplies clocks to HSB; HSB supplies the associated resets.
+logic        sys_rst;
+logic        apb_clk;
+logic        apb_rst;
+logic        hif_clk;
+logic        hif_rst;
+logic        ptp_clk;
+logic        ptp_rst;
+
+logic [15:0] sif_event;
+logic        sw_sys_rst;
+logic [31:0] sw_sen_rst;
+```
+
+Connect APB clock and reset by direction:
+
+```systemverilog
+.i_apb_clk ( apb_clk ),
+.o_apb_rst ( apb_rst ),
+```
+
+Do not invent `.o_apb_clk`; `i_apb_clk` is an HSB input and `o_apb_rst` is the corresponding HSB output. Apply the same rule to HIF, PTP, Sensor RX, and Sensor TX clocks/resets.
+
+When `SPI_INST` is defined, preserve the unpacked per-instance dimensions. Rev `16'h2609` uses four SDIO output-enable bits per SPI instance:
+
+```systemverilog
+logic [`SPI_INST-1:0] spi_csn;
+logic [`SPI_INST-1:0] spi_sck;
+logic [3:0]           spi_oen      [`SPI_INST-1:0];
+logic [3:0]           spi_sdio_out [`SPI_INST-1:0];
+logic [3:0]           spi_sdio_in  [`SPI_INST-1:0];
+```
+
+Rev `16'h2606` instead declares `output [SPI_INST-1:0] o_spi_oen`, one output-enable bit per instance:
+
+```systemverilog
+logic [`SPI_INST-1:0] spi_oen;
+```
+
+Use the live `HOLOLINK_top.sv` shape. Never apply the rev `16'h2609` shape to rev `16'h2606`, or assume another revision matches either one.
+
+Remaining rev `16'h2609` shapes, each declared only under the gate shown:
+
+```systemverilog
+// ifndef ENUM_EEPROM (with mac_addr above)
+logic [55:0]           board_sn;
+logic                  enum_vld;
+// always present
+logic                  init_done;
+// ifdef I2C_INST
+logic [`I2C_INST-1:0]  i2c_scl;
+logic [`I2C_INST-1:0]  i2c_sda;
+logic [`I2C_INST-1:0]  i2c_scl_en;
+logic [`I2C_INST-1:0]  i2c_sda_en;
+// ifdef UART_INST
+logic                  uart_tx;
+logic                  uart_rx;
+logic                  uart_busy;
+logic                  uart_cts;
+logic                  uart_rts;
+// always present
+logic [`GPIO_INST-1:0] gpio_in;
+logic [`GPIO_INST-1:0] gpio_out;
+logic [`GPIO_INST-1:0] gpio_dir;
+// PTP time: HSB outputs when EXT_PTP is undefined, board inputs when defined
+logic [47:0]           ptp_sec;
+logic [31:0]           ptp_nanosec;
+logic                  pps;      // only when EXT_PTP is undefined
+```
+
+Each wrapper signal connects to the `HOLOLINK_top` port with the same name plus an `i_` (HSB input) or `o_` (HSB output) prefix, for example `.i_board_sn ( board_sn )` and `.o_init_done ( init_done )`. These rev `16'h2609` names differ from that rule:
+
+| Wrapper signal | `HOLOLINK_top` port |
+|---|---|
+| `sif_rx_axis_tvalid/tlast/tdata/tkeep/tuser` | `i_sif_axis_*` |
+| `sif_rx_axis_tready` | `o_sif_axis_tready` |
+| `sif_tx_axis_tvalid/tlast/tdata/tkeep/tuser` | `o_sif_axis_*` |
+| `sif_tx_axis_tready` | `i_sif_axis_tready` |
+| `hif_rx_axis_tvalid/tlast/tdata/tkeep/tuser` | `i_hif_axis_*` |
+| `hif_rx_axis_tready` | `o_hif_axis_tready` |
+| `hif_tx_axis_tvalid/tlast/tdata/tkeep/tuser` | `o_hif_axis_*` |
+| `hif_tx_axis_tready` | `i_hif_axis_tready` |
+| `spi_sdio_in` / `spi_sdio_out` | `i_spi_sdio` / `o_spi_sdio` |
+| `gpio_in` / `gpio_out` / `gpio_dir` | `i_gpio` / `o_gpio` / `o_gpio_dir` |
+| `ptp_sec`, `ptp_nanosec` | `o_ptp_*` without `EXT_PTP`; `i_ptp_*` with `EXT_PTP` |
+
+Together with the shapes above, this section is the complete bundled rev `16'h2609` port contract for no-source generation. If a needed port is not listed here, require live source instead of guessing its shape.
+
 ## Declaration Sections
 
 Emit these sections in order, omitting groups that are absent under the active defs macro set:
@@ -177,9 +268,20 @@ Emit these sections in order, omitting groups that are absent under the active d
     - `gpio_out`
     - `gpio_dir`
 
+   Add a declaration-site comment: `gpio_dir` is tristate control, where `0` drives `gpio_out` and `1` selects input/high-Z. A board-level bidirectional hookup therefore has this form:
+
+   ```systemverilog
+   assign gpio[i]    = gpio_dir[i] ? 1'bz : gpio_out[i];
+   assign gpio_in[i] = gpio[i];
+   ```
+
+   In the verified RTL, `GPIO_RESET_VALUE` initializes `gpio_dir`; `'0` makes every configured GPIO an output at reset. The GPIO output-data registers reset low. Do not describe `GPIO_RESET_VALUE` as the reset value of `gpio_out`. This reset and direction behavior is verified for rev `2609`; with live source from another revision or modified RTL, confirm it in the live GPIO RTL before keeping these comments.
+
 11. **Sensor Reset**
     - `sw_sys_rst`
     - `sw_sen_rst`
+
+    Declare `sw_sen_rst` with the live `HOLOLINK_top.sv` width, independent of sensor-interface count; for rev `2609` and the bundled reference that is `logic [31:0]`. If live source differs, use the live width and note it in the summary. In the verified rev `2609` RTL, the software control register resets to 0 and `HOLOLINK_top` drives `o_sw_sen_rst = ~control`, so `sw_sen_rst` resets to `32'hFFFF_FFFF`. A direct active-low sensor-reset connection is deasserted at HSB reset. Add a comment stating this behavior, and require polarity adaptation to be checked against live RTL and the board schematic.
 
 12. **PTP**
     - Always declare `ptp_clk` and `ptp_rst` in Clock and Reset.
@@ -190,10 +292,9 @@ Emit these sections in order, omitting groups that are absent under the active d
 
 - Instantiate `HOLOLINK_top` as `u_hololink_top`.
 - Pass `.BUILD_REV ( BUILD_REV )`.
-- Preserve the `HOLOLINK_top` port order from live source when available.
+- Declarations always follow the fixed section order above. In the port map, keep the same section grouping; within each group, use the live `HOLOLINK_top` port order when source is available, otherwise the order listed in this reference.
 - Include only ports present under the active macro set.
 - Avoid trailing comma on the final active port connection.
-- Use the same section order as the declarations.
 - Do not connect absent optional ports.
 
 ## Placeholder Policy
@@ -205,7 +306,7 @@ Do not invent project-specific drivers. Prefer declarations plus TODO comments:
 logic sys_rst;
 ```
 
-Use tie-offs only for clearly inert placeholders when the scaffold would otherwise be misleading, and call them out as placeholders. Do not tie off active sensor, host, APB, or clock paths as if that were complete integration.
+Use tie-offs only for inputs that no active defs macro or emitted signal group uses, when leaving them unconnected would be misleading, and call them out as placeholders. Do not tie off active sensor, host, APB, or clock paths as if that were complete integration.
 
 ## Packetizer Comment Language
 

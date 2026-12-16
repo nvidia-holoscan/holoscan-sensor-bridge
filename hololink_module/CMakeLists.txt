@@ -26,15 +26,16 @@ option(HOLOLINK_MODULE_BUILD_OPERATORS
 # (hololink::hsb_lite::headers, hololink::leopard_vb1940::headers) exist
 # by the time the per-sensor camera drivers link against them. host/
 # itself stays first because it defines hololink::module_headers,
-# which everything below depends on. The PCIe transport is entirely
-# module-owned (module/hsb_pcie: the receiver service, its device access
-# and the kernel ABI mirrors included); host/ carries no transport
-# directory, PcieReceiverOp in host/operators reaches the receiver
-# through the service locator like RoceReceiverOp does.
+# which everything below depends on. module/core_pcie holds what the
+# PCIe boards' modules share (control plane, data channel, driver access;
+# the kernel ABI headers come from src/ehsb/kmod/include), as module/core
+# does for the Ethernet boards; the
+# receive path built on that driver access is in host/operators.
 add_subdirectory(host)
 add_subdirectory(module/core)
 if(HOLOLINK_BUILD_PCIE)
-  add_subdirectory(module/hsb_pcie)
+  add_subdirectory(module/core_pcie)
+  add_subdirectory(module/cpnxversa_100)
 endif()
 add_subdirectory(module/hsb_lite)
 add_subdirectory(module/hsb_lite_2510)

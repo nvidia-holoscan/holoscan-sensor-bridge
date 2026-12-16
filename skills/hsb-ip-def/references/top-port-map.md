@@ -2,7 +2,7 @@
 
 How macros in `HOLOLINK_def.svh` gate the port set on `HOLOLINK_top`. When a gating macro is defined, the listed ports appear in the top-module's port list; when undefined, they are absent and the user's top wrapper must not connect to them. Line citations are to `<hsb-ip-root>/top/HOLOLINK_top.sv`.
 
-This file documents known rev `16'h2604` and backward-compatible rev `16'h2603`. If live `HOLOLINK_top.sv` is available, treat that module declaration as the source of truth. For unknown or newer revisions, derive the port set from live source and warn if it differs from this reference.
+This file documents the verified HSB IP rev `16'h2609` interface and calls out the rev `16'h2606` SPI difference. If live `HOLOLINK_top.sv` is available, treat that module declaration as the source of truth. For unknown or newer revisions, derive the port set from live source instead of assuming that it matches the bundled shape.
 
 The full canonical port description is in the HSB user guide at `docs/user_guide/port_description.md`.
 
@@ -75,13 +75,13 @@ These ports exist regardless of macro state.
 |---|---|---|---|
 | `i_gpio[GPIO_INST-1:0]` | input | `GPIO_INST` | Sync to `i_apb_clk` |
 | `o_gpio[GPIO_INST-1:0]` | output | `GPIO_INST` | Sync to `i_apb_clk` |
-| `o_gpio_dir[GPIO_INST-1:0]` | output | `GPIO_INST` | 1 = output, 0 = input |
+| `o_gpio_dir[GPIO_INST-1:0]` | output | `GPIO_INST` | Tristate control: 0 = drive `o_gpio`, 1 = input/high-Z |
 
 ### Sensor reset control
 
 | Port | Direction | Width | Notes |
 |---|---|---|---|
-| `o_sw_sen_rst[31:0]` | output | 32 | Per-sensor software reset bits |
+| `o_sw_sen_rst[31:0]` | output | 32 | Per-sensor software reset outputs. The software control register resets to 0 and the RTL inverts it, so these output pins reset to 1 (deasserted for a directly connected active-low sensor reset). Verify live RTL before changing polarity in the wrapper. |
 | `o_sw_sys_rst` | output | 1 | Self-clearing system reset |
 
 ### PTP clocking
@@ -145,7 +145,8 @@ When `ENUM_EEPROM` is **defined**, these ports are absent and the IP reads MAC/S
 |---|---|---|---|
 | `o_spi_csn[SPI_INST-1:0]` | output | `SPI_INST` | Active-low chip select |
 | `o_spi_sck[SPI_INST-1:0]` | output | `SPI_INST` | |
-| `o_spi_oen[SPI_INST-1:0]` | output | `SPI_INST` | Output enable for SDIO (tristate) |
+| `o_spi_oen[SPI_INST-1:0]` | output | `SPI_INST` | Rev `16'h2606`: one output-enable bit per SPI instance |
+| `o_spi_oen[SPI_INST-1:0][3:0]` | output | 4 × `SPI_INST` | Rev `16'h2609`: four output-enable bits per SPI instance; SystemVerilog declaration is `output [3:0] o_spi_oen [SPI_INST-1:0]` |
 | `o_spi_sdio[SPI_INST-1:0][3:0]` | output | 4 × `SPI_INST` | Quad-SPI data |
 | `i_spi_sdio[SPI_INST-1:0][3:0]` | input | 4 × `SPI_INST` | |
 

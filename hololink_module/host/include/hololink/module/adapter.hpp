@@ -124,9 +124,13 @@ public:
      * bytes needs it to complete the metadata. Omit it, or pass in nullptr, when the announcement
      * did not come from a packet.
      * @param raw_packet_len Length of `raw_packet`, in bytes.
-     * @throws std::runtime_error if `metadata` carries no "fpga_uuid", or if
-     * the claiming module rejects it for any reason other than declining the
-     * device.
+     * @throws std::runtime_error if `metadata` carries no "fpga_uuid".
+     *
+     * A module that is present but cannot be loaded (its .so does not dlopen),
+     * or that fails while enriching the metadata, does not throw: the failure
+     * is logged as an error, once per UUID, and the announcement is dropped,
+     * so one broken module cannot stop the announcements of every other
+     * device. Applications waiting on that device see their own timeout.
      */
     void enumerate(EnumerationMetadata metadata,
         const uint8_t* raw_packet = nullptr, size_t raw_packet_len = 0);
@@ -363,6 +367,10 @@ private:
     };
 
     std::vector<std::filesystem::path> resolved_module_directories() const;
+    // Logs a module that could not be loaded or run for an announcement: at error level the
+    // first time a UUID fails, at debug level after that (the device re-announces every second).
+    static void report_enrichment_failure(const std::string& uuid, const std::string& what);
+
     ResolvedModule load_module_for(
         const std::string& uuid, std::optional<int64_t> compat_id);
     /* Like load_module but returns an empty shared_ptr instead of

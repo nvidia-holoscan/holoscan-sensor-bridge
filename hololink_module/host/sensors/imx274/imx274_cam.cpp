@@ -109,15 +109,15 @@ void Imx274Cam::configure(Imx274_Mode mode)
         throw std::runtime_error(
             "While configuring Imx274Cam: driver VERSION mismatch");
     }
-    // IMX274 needs a 25 MHz reference clock on the HSB-Lite carrier.
+    // IMX274 needs a 24 MHz reference clock on the HSB-Lite carrier.
     // The per-data-plane oscillator the supplement publishes either
     // programs that rate (returns true) or rejects the request
     // (returns false) — bail out before touching the sensor if the
     // oscillator can't deliver.
-    if (!oscillator_->enable(25'000'000)) {
+    if (!oscillator_->enable(24'000'000)) {
         throw std::runtime_error(
             "While configuring Imx274Cam: oscillator does not support the "
-            "IMX274's 25 MHz reference clock");
+            "IMX274's 24 MHz reference clock");
     }
     configure_camera(mode);
 }

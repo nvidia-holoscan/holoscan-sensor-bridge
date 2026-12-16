@@ -2072,7 +2072,7 @@ when the underlying hololink is reset, and the next `enable_clock(rate)` re-prog
 generator from scratch.
 
 The sensor driver invokes the oscillator during configuration — e.g. `Imx274Cam` takes
-an `OscillatorInterfaceV1` at construction and calls `enable(25_000_000)` from inside
+an `OscillatorInterfaceV1` at construction and calls `enable(24_000_000)` from inside
 `configure(...)` before touching the sensor's registers. Applications never call
 `enable` directly.
 
@@ -3369,9 +3369,9 @@ reference clock during sensor configuration.
   needs the wrapper for `enable_clock` access).
 - `host/sensors/imx274/imx274_cam.{hpp,cpp}` and `python/sensors/imx274/imx274_cam.py` —
   `Imx274Cam` constructor takes a required `OscillatorInterfaceV1` (after the
-  HololinkInterface). `configure(mode)` calls `oscillator->enable(25'000'000)` before
+  HololinkInterface). `configure(mode)` calls `oscillator->enable(24'000'000)` before
   touching the sensor's registers; if `enable` returns false, throws / raises
-  "oscillator does not support the IMX274's 25 MHz reference clock".
+  "oscillator does not support the IMX274's 24 MHz reference clock".
 - `host/python/hololink_adapter_py.cpp` + `python/__init__.py` — `OscillatorInterfaceV1`
   bound for Python with `get_service` / `enable` / `get_caps` / `set_caps`; exported
   under that explicit V1 name.
@@ -3381,7 +3381,7 @@ reference clock during sensor configuration.
   the bring-up loop in every example; the clock is programmed from inside
   `Imx274Cam::configure` via the oscillator, and the per-board cache + reset listener on
   `HololinkImplV1` ensure two cameras sharing a board don't double-program the generator
-  (the second `enable(25 MHz)` is a cache hit returning true; a board `reset()` between
+  (the second `enable(24 MHz)` is a cache hit returning true; a board `reset()` between
   cameras drops the cache and the next `enable` re-programs). The `HsbLiteInterface`
   lookup is dropped from each example since clock setup is the only thing they used it
   for; the `Channel` struct in the quad C++ + Python examples also drops its `hsb_lite`
@@ -3393,7 +3393,7 @@ supported request: `enable_clock(rate)` accepts whatever rate the first caller a
 and programs the chip via the `DEVICE_CONFIGURATION` table, so calling
 `enable(other_rate)` first commits the chip to "other_rate" with the wrong register
 sequence. Validating the requested rate against the hardware's actual capability is left
-for follow-up; the IMX274 driver only ever asks for 25 MHz, and the cache rejects any
+for follow-up; the IMX274 driver only ever asks for 24 MHz, and the cache rejects any
 later mismatched request.
 
 **Done when.** Both modules build, the example pytest + ctest smoke tests pass with the

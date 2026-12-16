@@ -155,7 +155,7 @@ public:
 
         const Data& data = params().data;
         const int64_t n = static_cast<int64_t>(data.size());
-        const std::array<int64_t, 1> shape { n };
+        const std::array<int64_t, 1> shape { { n } };
 
         auto loan = output.allocate_tensor(
             holoscan::TensorLoanRequest { .shape = shape, .dtype = kFloatDtype });

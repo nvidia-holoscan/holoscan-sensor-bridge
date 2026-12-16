@@ -12,6 +12,7 @@ is inferred for public checkouts.
 from __future__ import annotations
 
 import argparse
+import copy
 import hashlib
 import html
 import io
@@ -143,7 +144,13 @@ def mask_code(text: str, *, inline: bool = True) -> str:
     return "".join(result)
 
 
-def navigation(root: Path, prefix: str) -> tuple[dict[Path, str], dict[str, str]]:
+def navigation(
+    root: Path,
+    prefix: str,
+    *,
+    generated_only: bool = False,
+    settings: dict | None = None,
+) -> tuple[dict[Path, str], dict[str, str]]:
     """Resolve authored pages and folder mounts as Fern 5.74.1 does.
 
     Generated folder URL segments come from filenames, not C++ display titles.
@@ -165,10 +172,10 @@ def navigation(root: Path, prefix: str) -> tuple[dict[Path, str], dict[str, str]
         for node in nodes:
             if "section" in node:
                 route = base + "/" + (node.get("slug") or slug(node["section"]))
-                if node.get("path"):
+                if node.get("path") and not generated_only:
                     add(root / node["path"], route)
                 walk(node.get("contents", []), route)
-            elif "page" in node:
+            elif "page" in node and not generated_only:
                 add(
                     root / node["path"],
                     base + "/" + (node.get("slug") or slug(node["page"])),
@@ -181,6 +188,9 @@ def navigation(root: Path, prefix: str) -> tuple[dict[Path, str], dict[str, str]
                     p
                     for p in folder.rglob("*.mdx")
                     if p.name not in {"_placeholder.mdx", "overview.mdx"}
+                    and not any(
+                        part.startswith("_") for part in p.relative_to(folder).parts
+                    )
                 ]
                 if not pages or any(
                     p.name == "_placeholder.mdx" for p in folder.rglob("*.mdx")
@@ -223,10 +233,236 @@ def navigation(root: Path, prefix: str) -> tuple[dict[Path, str], dict[str, str]
                 if "/hololink/" in relative:
                     aliases["/hololink/" + relative.split("/hololink/", 1)[1]] = route
 
-    walk(load_yaml(root / "index.yml").get("navigation", []), prefix)
+    walk(
+        (settings if settings is not None else load_yaml(root / "index.yml")).get(
+            "navigation", []
+        ),
+        prefix,
+    )
     if not paths:
         raise ValueError(f"No pages in {root / 'index.yml'}")
     return paths, aliases
+
+
+GENERATED_SUPPORT_CATEGORIES = (
+    "classes",
+    "structs",
+    "functions",
+    "enums",
+    "typedefs",
+    "variables",
+)
+GENERATED_LIBRARIES = {"hololink-emulation": "emulation", "hololink-module": "module"}
+
+
+def generated_support_navigation(
+    fern_dir: Path, settings: dict, *, libraries: dict | None = None
+) -> dict:
+    """Reconcile generated support folders, keeping authored API routes unchanged."""
+    fern_dir = fern_dir.resolve()
+    settings = copy.deepcopy(settings)
+    api = [
+        node
+        for node in settings.get("navigation", [])
+        if node.get("section") == "API reference"
+    ]
+    if len(api) != 1:
+        raise ValueError("Generated APIs require one API reference navigation section.")
+
+    def support_node(folder):
+        prefix = "hololink-" if folder.parent.name == "hololink" else ""
+        return {
+            "folder": "./" + folder.relative_to(fern_dir).as_posix(),
+            "title": ("Hololink " if prefix else "") + folder.name.capitalize(),
+            "slug": prefix + folder.name,
+            "collapsed": True,
+        }
+
+    def support_section(name, contents):
+        return {
+            "section": ("Emulator" if name == "emulation" else "Module")
+            + " support types",
+            "slug": name + "-types",
+            "collapsed": True,
+            "contents": contents,
+        }
+
+    def populated(folder):
+        return folder.is_dir() and any(
+            page.name != "overview.mdx"
+            and not any(part.startswith("_") for part in page.relative_to(folder).parts)
+            for page in folder.rglob("*.mdx")
+        )
+
+    # These exact node shapes in the reserved support sections are managed here.
+    # Keep live nodes in place and preserve customized/authored nodes verbatim.
+    for name in GENERATED_LIBRARIES.values():
+        output = fern_dir / "generated/api-reference/cpp" / name
+        canonical = [
+            support_node(parent / category)
+            for parent in (output, output / "hololink")
+            for category in GENERATED_SUPPORT_CATEGORIES
+        ]
+        sections = [
+            node
+            for node in api[0].get("contents", [])
+            if node.get("slug") == name + "-types"
+        ]
+        if len(sections) > 1:
+            raise ValueError("Duplicate generated support navigation section.")
+        for section in sections:
+            contents = section.get("contents", [])
+            kept = [
+                node
+                for node in contents
+                if node not in canonical or populated(fern_dir / node["folder"])
+            ]
+            if kept != contents:
+                section["contents"] = kept
+            if section == support_section(name, []):
+                api[0]["contents"].remove(section)
+
+    def folders(nodes):
+        for node in nodes:
+            if "folder" in node:
+                yield (fern_dir / node["folder"]).resolve()
+            yield from folders(node.get("contents", []))
+
+    mounted = set(folders(settings["navigation"]))
+    if libraries is None:
+        libraries = load_yaml(fern_dir / "docs.yml").get("libraries", {})
+    if not libraries:
+        raise ValueError(
+            "Generated support navigation requires configured API libraries."
+        )
+    for library, config in libraries.items():
+        if library not in GENERATED_LIBRARIES:
+            raise ValueError("Review support navigation for an unknown API library.")
+        name = GENERATED_LIBRARIES[library]
+        relative = config.get("output", {}).get("path")
+        if not isinstance(relative, str):
+            raise ValueError("Configured API library requires a local output path.")
+        output = (fern_dir / relative).resolve()
+        if output != fern_dir / "generated/api-reference/cpp" / name:
+            raise ValueError("Review support navigation for a nonstandard API output.")
+        support = []
+        for parent in (output, output / "hololink"):
+            if parent.is_dir():
+                for directory in parent.iterdir():
+                    if (
+                        directory.is_dir()
+                        and not directory.name.startswith("_")
+                        and directory.name
+                        not in (*GENERATED_SUPPORT_CATEGORIES, "hololink", "namespaces")
+                        and any(directory.rglob("*.mdx"))
+                    ):
+                        raise ValueError(
+                            "Review an unknown generated support category."
+                        )
+            for category in GENERATED_SUPPORT_CATEGORIES:
+                folder = parent / category
+                if folder in mounted or not populated(folder):
+                    continue
+                support.append(support_node(folder))
+                mounted.add(folder)
+        if support:
+            section_slug = name + "-types"
+            sections = [
+                node
+                for node in api[0].get("contents", [])
+                if node.get("slug") == section_slug
+            ]
+            if len(sections) > 1:
+                raise ValueError("Duplicate generated support navigation section.")
+            if sections:
+                sections[0].setdefault("contents", []).extend(support)
+            else:
+                api[0].setdefault("contents", []).append(support_section(name, support))
+    return settings
+
+
+def normalize_generated_links(fern_dir: Path) -> dict:
+    """Map parser physical links to mounted GA URLs before stamping generated APIs."""
+    fern_dir = fern_dir.resolve()
+    index = fern_dir / "index.yml"
+    before = index.read_bytes()
+    settings = load_yaml(index)
+    files(fern_dir / "generated")
+    normalized = generated_support_navigation(fern_dir, settings)
+    paths, aliases = navigation(
+        fern_dir, SITE, generated_only=True, settings=normalized
+    )
+    generated = fern_dir / "generated"
+    findings = []
+    changes = {}
+    for page in sorted(generated.rglob("*.mdx")):
+        if any(part.startswith("_") for part in page.relative_to(generated).parts):
+            continue
+        text = page.read_text(encoding="utf-8")
+        updates = []
+        for start, end, original in link_targets(mask_code(text)):
+            target = original.strip("<>")
+            url = urlsplit(target)
+            if url.scheme or url.netloc or not url.path:
+                continue
+            route = unquote(url.path)
+            destination = None
+            if route.startswith(SITE + "/"):
+                # Already-normalized URLs must still name a mounted generated page.
+                destination = next(
+                    (p for p, value in paths.items() if value == route), None
+                )
+            elif route.startswith(("/hololink/", "/api-reference/")):
+                mapped = aliases.get(route.lower()) or aliases.get(
+                    generated_route(route)
+                )
+                destination = next(
+                    (p for p, value in paths.items() if value == mapped), None
+                )
+            elif not route.startswith("/"):
+                physical = (page.parent / route).resolve()
+                if physical.is_relative_to(generated):
+                    key = (
+                        "/" + physical.relative_to(generated).with_suffix("").as_posix()
+                    )
+                    if any(
+                        part.startswith("_")
+                        for part in physical.relative_to(generated).parts
+                    ):
+                        findings.append(
+                            f"{page}: generated link targets a hidden path: {target}"
+                        )
+                        continue
+                    mapped = aliases.get(generated_route(key))
+                    destination = next(
+                        (p for p, value in paths.items() if value == mapped), None
+                    )
+            if destination is None:
+                findings.append(f"{page}: missing or unmounted generated link {target}")
+                continue
+            if url.fragment and unquote(url.fragment) not in anchors(destination):
+                findings.append(f"{page}: missing destination anchor {target}")
+                continue
+            replacement = urlunsplit(
+                ("", "", paths[destination], url.query, url.fragment)
+            )
+            if replacement != target:
+                updates.append((start, end, replacement))
+        for start, end, replacement in reversed(updates):
+            text = text[:start] + replacement + text[end:]
+        if updates:
+            changes[page] = text
+    if findings:
+        raise ValueError("\n".join(findings))
+    if normalized != settings:
+        index.write_text(yaml.safe_dump(normalized, sort_keys=False), encoding="utf-8")
+    for page, text in changes.items():
+        page.write_text(text, encoding="utf-8")
+    return {
+        "transformation": "hsb-generated-navigation-v1",
+        "before_sha256": hashlib.sha256(before).hexdigest(),
+        "after_sha256": hashlib.sha256(index.read_bytes()).hexdigest(),
+    }
 
 
 def _heading_text(heading: str) -> str:
@@ -571,11 +807,27 @@ def check_snapshot(root: Path, version: str = "v2.7") -> dict:
 
 
 def prepare_snapshot(
-    source: Path, output: Path, provenance: dict, version: str = "v2.7"
+    source: Path,
+    output: Path,
+    provenance: dict,
+    version: str = "v2.7",
+    *,
+    api_fern: Path | None = None,
 ) -> None:
     """Freeze a prepared user-guide tree; provenance is supplied and reviewed separately."""
     source, output = source.resolve(), output.resolve()
-    if output.exists() or output.resolve().is_relative_to(source.resolve()):
+    if (
+        output.exists()
+        or output.is_relative_to(source)
+        or source.is_relative_to(output)
+        or (
+            api_fern is not None
+            and (
+                output.is_relative_to(Path(api_fern).resolve())
+                or Path(api_fern).resolve().is_relative_to(output)
+            )
+        )
+    ):
         raise ValueError("Choose a new snapshot destination outside the source tree.")
     output.mkdir(parents=True)
     for item in source.iterdir():
@@ -587,7 +839,7 @@ def prepare_snapshot(
             shutil.copytree(item, output / item.name, symlinks=True)
         else:
             shutil.copy2(item, output / item.name)
-    fern = source / "fern"
+    fern = Path(api_fern).resolve() if api_fern is not None else source / "fern"
     shutil.copytree(fern / "generated", output / "generated", symlinks=True)
     files(output)
     nav = load_yaml(fern / "index.yml")

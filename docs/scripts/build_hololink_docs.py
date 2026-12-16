@@ -43,6 +43,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -60,6 +61,7 @@ REPO = DOCS_DIR.parent
 SOURCE = DOCS_ROOT
 DEFAULT_FERN_DIR = DOCS_ROOT / "fern"
 FIX_LIBRARY_MDX = SCRIPTS / "fix_generated_library_mdx.py"
+NORMALIZE_LIBRARY_LINKS = SCRIPTS / "archive_hololink_docs.py"
 DOCKERFILE = DOCS_DIR / "Dockerfile.docs"
 
 ASSET_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp"}
@@ -589,6 +591,9 @@ def _api_input_state(fern_dir: Path) -> dict:
         "postprocessor_sha256": hashlib.sha256(
             FIX_LIBRARY_MDX.read_bytes()
         ).hexdigest(),
+        "normalizer_sha256": hashlib.sha256(
+            NORMALIZE_LIBRARY_LINKS.read_bytes()
+        ).hexdigest(),
     }
 
 
@@ -605,13 +610,29 @@ def _generated_content_hashes(fern_dir: Path) -> dict:
     return hashes
 
 
+def _archive_module():
+    """Load the reviewed sibling helper for importlib callers as well as the CLI."""
+    spec = importlib.util.spec_from_file_location(
+        "hololink_archive_build", NORMALIZE_LIBRARY_LINKS
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def _write_api_source_stamp(
-    fern_dir: Path, expected_inputs: dict | None = None
+    fern_dir: Path,
+    expected_inputs: dict | None = None,
+    navigation_transformation: dict | None = None,
+    *,
+    source_fern_dir: Path | None = None,
 ) -> None:
+    if source_fern_dir is not None and source_fern_dir.resolve() == fern_dir.resolve():
+        source_fern_dir = None
     commit = subprocess.check_output(
         ["git", "-C", str(REPO), "rev-parse", "HEAD"], text=True
     ).strip()
-    inputs = _api_input_state(fern_dir)
+    inputs = _api_input_state(source_fern_dir or fern_dir)
     if expected_inputs is not None and inputs != expected_inputs:
         raise ValueError(
             "API source inputs changed during generation; regenerate the pages."
@@ -619,14 +640,26 @@ def _write_api_source_stamp(
     data = {
         "source_commit": commit,
         "inputs": inputs,
+        "navigation_sha256": hashlib.sha256(
+            (fern_dir / "index.yml").read_bytes()
+        ).hexdigest(),
+        "navigation_transformation": navigation_transformation,
         "generated": _generated_content_hashes(fern_dir),
     }
+    if source_fern_dir is not None:
+        raw_stamp = (source_fern_dir / "generated" / API_SOURCE_STAMP).read_bytes()
+        data["source_commit"] = json.loads(raw_stamp)["source_commit"]
+        data["raw_source_stamp_sha256"] = hashlib.sha256(raw_stamp).hexdigest()
     (fern_dir / "generated" / API_SOURCE_STAMP).write_text(
         json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )
 
 
-def _check_api_source_stamp(fern_dir: Path) -> None:
+def _check_api_source_stamp(
+    fern_dir: Path, *, source_fern_dir: Path | None = None
+) -> None:
+    if source_fern_dir is not None and source_fern_dir.resolve() == fern_dir.resolve():
+        source_fern_dir = None
     path = fern_dir / "generated" / API_SOURCE_STAMP
     if not path.is_file():
         raise ValueError(
@@ -635,14 +668,111 @@ def _check_api_source_stamp(fern_dir: Path) -> None:
     data = json.loads(path.read_text(encoding="utf-8"))
     if not re.fullmatch(r"[0-9a-f]{40}", data.get("source_commit", "")):
         raise ValueError("Generated API source commit is invalid.")
-    if data.get("inputs") != _api_input_state(fern_dir):
+    source = source_fern_dir or fern_dir
+    if data.get("inputs") != _api_input_state(source):
         raise ValueError(
             "Generated API inputs differ from this checkout; regenerate the API pages."
+        )
+    if (
+        data.get("navigation_sha256")
+        != hashlib.sha256((fern_dir / "index.yml").read_bytes()).hexdigest()
+    ):
+        raise ValueError(
+            "Generated API navigation changed after generation; regenerate it."
         )
     if data.get("generated") != _generated_content_hashes(fern_dir):
         raise ValueError(
             "Generated API pages changed after generation; regenerate them."
         )
+
+    if source_fern_dir is None:
+        if data.get("navigation_transformation") is not None:
+            raise ValueError("Raw API cache must retain its original navigation.")
+    else:
+        import yaml
+
+        _check_api_source_stamp(source)
+        raw_stamp = (source / "generated" / API_SOURCE_STAMP).read_bytes()
+        if (
+            data.get("raw_source_stamp_sha256") != hashlib.sha256(raw_stamp).hexdigest()
+            or data["source_commit"] != json.loads(raw_stamp)["source_commit"]
+        ):
+            raise ValueError("Prepared API identity differs from its raw cache.")
+        original = (source / "index.yml").read_bytes()
+        settings = yaml.safe_load(original)
+        source_config = yaml.safe_load((source / "docs.yml").read_bytes())
+        expected = _archive_module().generated_support_navigation(
+            fern_dir, settings, libraries=source_config.get("libraries", {})
+        )
+        expected_bytes = (
+            original
+            if expected == settings
+            else yaml.safe_dump(expected, sort_keys=False).encode()
+        )
+        expected_record = {
+            "transformation": "hsb-generated-navigation-v1",
+            "before_sha256": hashlib.sha256(original).hexdigest(),
+            "after_sha256": hashlib.sha256(expected_bytes).hexdigest(),
+        }
+        if (fern_dir / "index.yml").read_bytes() != expected_bytes or data.get(
+            "navigation_transformation"
+        ) != expected_record:
+            raise ValueError(
+                "Prepared API navigation differs from the reviewed transformation."
+            )
+        source_config.pop("libraries", None)
+        if (fern_dir / "docs.yml").read_bytes() != yaml.safe_dump(
+            source_config, sort_keys=False
+        ).encode() or (fern_dir / "fern.config.json").read_bytes() != (
+            source / "fern.config.json"
+        ).read_bytes():
+            raise ValueError("Prepared API configuration differs from its source.")
+
+
+def _prepare_user_guide(fern_dir: Path, output: Path, *, stamped: bool) -> Path:
+    """Render from a copy; source API paths are used only for cache validation."""
+    import yaml
+
+    source = fern_dir.parent.resolve()
+    output = output.expanduser().resolve()
+    if (
+        output.exists()
+        or output.is_relative_to(source)
+        or source.is_relative_to(output)
+    ):
+        raise ValueError("Choose a new documentation output outside the source guide.")
+    if stamped:
+        _check_api_source_stamp(fern_dir)
+    shutil.copytree(
+        source,
+        output,
+        symlinks=True,
+        ignore=shutil.ignore_patterns(".fern", ".fern-*", "node_modules"),
+    )
+    prepared = output / fern_dir.name
+    # Validate all copied paths before running a tool that may write generated pages.
+    for path in output.rglob("*"):
+        if path.is_symlink():
+            raise ValueError("Prepared documentation cannot contain symbolic links.")
+    transformation = None
+    if stamped:
+        transformation = _archive_module().normalize_generated_links(prepared)
+        _write_api_source_stamp(
+            prepared, navigation_transformation=transformation, source_fern_dir=fern_dir
+        )
+    else:
+        _ensure_api_placeholders(prepared)
+    config = prepared / "docs.yml"
+    if config.is_file():
+        settings = yaml.safe_load(config.read_bytes())
+        if isinstance(settings, dict) and "libraries" in settings:
+            settings.pop("libraries")
+            config.write_text(
+                yaml.safe_dump(settings, sort_keys=False), encoding="utf-8"
+            )
+    if stamped:
+        _check_api_source_stamp(prepared, source_fern_dir=fern_dir)
+    return prepared
 
 
 def _fern_assets_ok(fern_dir: Path) -> bool:
@@ -656,6 +786,7 @@ def run_pipeline(args: argparse.Namespace) -> int:
     with tempfile.TemporaryDirectory(
         prefix=".fern-assembled-", dir=DOCS_DIR
     ) as temporary:
+        args._prepared_output = Path(temporary) / "prepared"
         args._assembly_output = (
             getattr(args, "output_dir", None) or Path(temporary) / "site"
         )
@@ -677,6 +808,25 @@ def run_pipeline(args: argparse.Namespace) -> int:
 def _run_pipeline_current(args: argparse.Namespace) -> int:
     fern_dir = args.fern_dir.expanduser().resolve()
     generated_docs = fern_dir / "generated"
+    requested_output = getattr(args, "output_dir", None)
+    archive_input = getattr(args, "archive_dir", None)
+    if requested_output:
+        requested_output = requested_output.expanduser().resolve()
+        if (
+            requested_output.exists()
+            or requested_output.is_relative_to(fern_dir.parent)
+            or fern_dir.parent.is_relative_to(requested_output)
+            or (
+                archive_input is not None
+                and (
+                    requested_output.is_relative_to(Path(archive_input).resolve())
+                    or Path(archive_input).resolve().is_relative_to(requested_output)
+                )
+            )
+        ):
+            raise ValueError(
+                "Choose a new documentation output outside the source guide."
+            )
 
     if not SOURCE.is_dir():
         print(f"Missing source dir: {SOURCE}", file=sys.stderr)
@@ -733,7 +883,7 @@ def _run_pipeline_current(args: argparse.Namespace) -> int:
             return result.returncode
         shutil.rmtree(tmpdir)
 
-    if generated_docs.is_dir():
+    if args.with_library_mdx and generated_docs.is_dir():
         if not FIX_LIBRARY_MDX.is_file():
             print(f"Missing post-process script: {FIX_LIBRARY_MDX}", file=sys.stderr)
             return 2
@@ -771,15 +921,26 @@ def _run_pipeline_current(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 1
+    stamped = (generated_docs / API_SOURCE_STAMP).is_file()
+    if (
+        not stamped
+        and generated_docs.is_dir()
+        and any(not page.name.startswith("_") for page in generated_docs.rglob("*.mdx"))
+    ):
+        raise ValueError("Generated APIs have no source stamp; regenerate the pages.")
+    prepared_output = (
+        args._prepared_output
+        if archive_dir is not None
+        else args._assembly_output / "user_guide"
+    )
+    fern_dir = _prepare_user_guide(fern_dir, prepared_output, stamped=stamped)
     if archive_dir is not None:
         from archive_hololink_docs import assemble
 
         fern_dir = assemble(fern_dir.parent, archive_dir, args._assembly_output)
         print(f"Assembled 3.0 and 2.7 documentation: {fern_dir}", flush=True)
     elif not remote_publish:
-        print(
-            "Local source-only build: supply --archive-dir to include 2.7.", flush=True
-        )
+        print("Local source-only prepared documentation: " + str(fern_dir), flush=True)
 
     needs_remote_publish = (
         args.publish_preview or args.delete_preview_id or args.publish
@@ -1222,6 +1383,12 @@ def _run_in_docker(args: argparse.Namespace) -> int:
         # Docker reads the value from its environment; keep it out of argv.
         docker_env.append("-eFERN_TOKEN")
         docker_run_env["FERN_TOKEN"] = env_token
+    # An explicit local override takes precedence over the image's parser pin.
+    # Empty host values leave the image default intact.
+    parser_image = os.environ.get("FERN_CPP_PARSER_IMAGE", "").strip()
+    if parser_image:
+        docker_env.append("-eFERN_CPP_PARSER_IMAGE")
+        docker_run_env["FERN_CPP_PARSER_IMAGE"] = parser_image
     if args.preview:
         docker_env.append("-eHOST=0.0.0.0")
 
@@ -1311,7 +1478,7 @@ def main() -> int:
     parser.add_argument(
         "--output-dir",
         type=Path,
-        help="Retain the assembled project in a new directory for review.",
+        help="Retain prepared documentation under DIR/user_guide/fern for review.",
     )
     parser.add_argument(
         "--allow-lfs-pointers",
@@ -1341,7 +1508,7 @@ def main() -> int:
     parser.add_argument(
         "--preview",
         action="store_true",
-        help="Run fern docs dev after the pipeline (live preview).",
+        help="Run fern docs dev on the prepared copy; rebuild after source edits.",
     )
     parser.add_argument(
         "--port",
@@ -1419,8 +1586,6 @@ def main() -> int:
         parser.error("--archive-repository requires --archive-ref")
     if args.archive_ref and not args.archive_repository:
         parser.error("--archive-ref requires --archive-repository")
-    if args.output_dir and not (args.archive_dir or args.archive_ref):
-        parser.error("--output-dir requires an archive input")
     if (args.publish or args.publish_preview) and args.allow_lfs_pointers:
         parser.error("remote publication cannot allow unresolved Git LFS pointers")
     if args.archive_ref and not re.fullmatch(r"[0-9a-f]{40}", args.archive_ref):

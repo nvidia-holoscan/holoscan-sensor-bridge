@@ -8,6 +8,8 @@ import hashlib
 import html
 import importlib.util
 import json
+import os
+import shutil
 import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -82,6 +84,281 @@ class ArchiveDocsTestCase(TestCase):
 
     def freeze(self):
         ARCHIVE.prepare_snapshot(self.guide, self.snapshot, self.provenance)
+
+    def configure_generated_navigation(self):
+        import yaml
+
+        (self.fern / "docs.yml").write_text(
+            yaml.safe_dump(
+                {
+                    "libraries": {
+                        "hololink-emulation": {
+                            "output": {
+                                "path": "./generated/api-reference/cpp/emulation"
+                            }
+                        },
+                        "hololink-module": {
+                            "output": {"path": "./generated/api-reference/cpp/module"}
+                        },
+                    }
+                }
+            )
+        )
+        nav = yaml.safe_load((self.fern / "index.yml").read_bytes())
+        nav["navigation"][-1]["contents"].append(
+            {
+                "folder": "./generated/api-reference/cpp/module/hololink/namespaces/module",
+                "slug": "module-api",
+                "title": "Module API",
+            }
+        )
+        (self.fern / "index.yml").write_text(yaml.safe_dump(nav, sort_keys=False))
+        output = self.fern / "generated/api-reference/cpp"
+        for relative in (
+            "emulation/classes/AddressMap.mdx",
+            "emulation/structs/AddressValuePair.mdx",
+            "emulation/structs/HSBConfiguration.mdx",
+            "emulation/hololink/variables/I2C_CTRL.mdx",
+            "module/functions/hololink_module_init.mdx",
+            "module/structs/hololink_module_services.mdx",
+            "module/typedefs/hololink_module_status_t.mdx",
+            "module/hololink/namespaces/module/classes/Publisher.mdx",
+        ):
+            page = output / relative
+            page.parent.mkdir(parents=True, exist_ok=True)
+            page.write_text("# Public API\n## Target\n")
+        return output
+
+    def test_generated_links_mount_both_libraries_and_preserve_prose(self):
+        output = self.configure_generated_navigation()
+        page = self.generated / "classes/hsbemulator.mdx"
+        page.write_text(
+            "# Public API\n"
+            "[Map](../../../../classes/addressmap)\n"
+            "[Pair](../../../../structs/addressvaluepair)\n"
+            "[Config](../../../../structs/hsbconfiguration)\n"
+            "[Controller](../../../variables/i2cctrl?mode=1#target)\n"
+            "[External](https://example.invalid/unchanged?q=1#anchor)\n"
+            "`[Code](missing-local)`\n```cpp\n[Code](also-missing)\n```\n"
+        )
+        module = output / "module/hololink/namespaces/module/classes/Publisher.mdx"
+        module.write_text(
+            "# Publisher\n[Init](../../../../functions/hololinkmoduleinit)\n"
+        )
+        authored = (self.guide / "intro.mdx").read_bytes()
+        record = ARCHIVE.normalize_generated_links(self.fern)
+        self.assertNotEqual(record["before_sha256"], record["after_sha256"])
+        self.assertIn(
+            "/api-reference/emulation-types/hololink-variables/i2cctrl?mode=1#target",
+            page.read_text(),
+        )
+        self.assertIn(
+            "/api-reference/module-types/functions/hololinkmoduleinit",
+            module.read_text(),
+        )
+        self.assertIn("https://example.invalid/unchanged?q=1#anchor", page.read_text())
+        self.assertIn("`[Code](missing-local)`", page.read_text())
+        self.assertIn("[Code](also-missing)", page.read_text())
+        self.assertEqual((self.guide / "intro.mdx").read_bytes(), authored)
+        paths, _ = ARCHIVE.navigation(self.fern, ARCHIVE.SITE, generated_only=True)
+        self.assertEqual(
+            paths[page.resolve()],
+            ARCHIVE.SITE + "/api-reference/emulation-api/classes/hsbemulator",
+        )
+        before = ARCHIVE.inventory(self.fern)
+        ARCHIVE.normalize_generated_links(self.fern)
+        self.assertEqual(ARCHIVE.inventory(self.fern), before)
+
+    def test_generated_links_reject_hidden_or_missing_targets_without_writes(self):
+        output = self.configure_generated_navigation()
+        hidden = output / "emulation/hololink/namespaces/emulation/_hidden/internal.mdx"
+        hidden.parent.mkdir()
+        hidden.write_text("# Hidden\n[Broken](missing)\n")
+        ARCHIVE.normalize_generated_links(self.fern)
+        self.assertEqual(hidden.read_text(), "# Hidden\n[Broken](missing)\n")
+        page = self.generated / "classes/hsbemulator.mdx"
+        for target in ("../_hidden/internal", "missing"):
+            with self.subTest(target=target):
+                page.write_text("# Public\n[Invalid](" + target + ")\n")
+                before = ARCHIVE.inventory(self.fern)
+                with self.assertRaisesRegex(ValueError, "hidden|unmounted"):
+                    ARCHIVE.normalize_generated_links(self.fern)
+                self.assertEqual(ARCHIVE.inventory(self.fern), before)
+
+    def test_generated_support_requires_review_of_new_categories(self):
+        output = self.configure_generated_navigation()
+        page = output / "emulation/unions/Unreviewed.mdx"
+        page.parent.mkdir()
+        page.write_text("# Unreviewed\n")
+        before = ARCHIVE.inventory(self.fern)
+        with self.assertRaisesRegex(ValueError, "unknown generated support category"):
+            ARCHIVE.normalize_generated_links(self.fern)
+        self.assertEqual(ARCHIVE.inventory(self.fern), before)
+
+    def test_regeneration_prunes_stale_support_and_preserves_authored_navigation(self):
+        import yaml
+
+        output = self.configure_generated_navigation()
+        ARCHIVE.normalize_generated_links(self.fern)
+        index = self.fern / "index.yml"
+        settings = ARCHIVE.load_yaml(index)
+        sections = settings["navigation"][-1]["contents"]
+        section = next(n for n in sections if n.get("slug") == "emulation-types")
+        section["section"] = "Authored support heading"
+        section["collapsed"] = False
+        custom = section["contents"][-1]
+        custom.update(
+            {"title": "Authored registers", "slug": "registers", "icon": "book"}
+        )
+        section["contents"].append(
+            {"link": "Reference", "href": "https://example.invalid"}
+        )
+        module = next(n for n in sections if n.get("slug") == "module-types")
+        index.write_text(yaml.safe_dump(settings, sort_keys=False))
+        shutil.rmtree(output / "emulation/classes")
+        structs = output / "emulation/structs"
+        for page in structs.glob("*.mdx"):
+            page.unlink()
+        (structs / "_hidden.mdx").write_text("# Hidden\n")
+
+        ARCHIVE.normalize_generated_links(self.fern)
+        after = ARCHIVE.load_yaml(index)["navigation"][-1]["contents"]
+        actual = next(n for n in after if n.get("slug") == "emulation-types")
+        self.assertEqual(
+            actual, {**section, "contents": [custom, section["contents"][-1]]}
+        )
+        self.assertEqual(
+            next(n for n in after if n.get("slug") == "module-types"), module
+        )
+        before = ARCHIVE.inventory(self.fern)
+        ARCHIVE.normalize_generated_links(self.fern)
+        self.assertEqual(ARCHIVE.inventory(self.fern), before)
+
+        # A customized mount remains authored, including its missing-folder error.
+        shutil.rmtree(output / "emulation/hololink/variables")
+        before = ARCHIVE.inventory(self.fern)
+        with self.assertRaisesRegex(ValueError, "Missing or escaping API folder"):
+            ARCHIVE.normalize_generated_links(self.fern)
+        self.assertEqual(ARCHIVE.inventory(self.fern), before)
+
+    def test_regeneration_removes_empty_generated_section_and_restores_stable_slug(
+        self,
+    ):
+        import yaml
+
+        self.configure_generated_navigation()
+        ARCHIVE.normalize_generated_links(self.fern)
+        for folder in ("classes", "structs", "hololink/variables"):
+            shutil.rmtree(self.fern / "generated/api-reference/cpp/emulation" / folder)
+        ARCHIVE.normalize_generated_links(self.fern)
+        sections = ARCHIVE.load_yaml(self.fern / "index.yml")["navigation"][-1][
+            "contents"
+        ]
+        self.assertFalse(any(n.get("slug") == "emulation-types" for n in sections))
+
+        settings = ARCHIVE.load_yaml(self.fern / "index.yml")
+        custom = {
+            "section": "Authored empty section",
+            "slug": "emulation-types",
+            "contents": [],
+        }
+        settings["navigation"][-1]["contents"].append(custom)
+        (self.fern / "index.yml").write_text(yaml.safe_dump(settings, sort_keys=False))
+        ARCHIVE.normalize_generated_links(self.fern)
+        sections = ARCHIVE.load_yaml(self.fern / "index.yml")["navigation"][-1][
+            "contents"
+        ]
+        self.assertIn(custom, sections)
+
+        page = (
+            self.fern / "generated/api-reference/cpp/emulation/classes/AddressMap.mdx"
+        )
+        page.parent.mkdir()
+        page.write_text("# AddressMap\n")
+        ARCHIVE.normalize_generated_links(self.fern)
+        paths, _ = ARCHIVE.navigation(self.fern, ARCHIVE.SITE, generated_only=True)
+        self.assertEqual(
+            paths[page.resolve()],
+            ARCHIVE.SITE + "/api-reference/emulation-types/classes/addressmap",
+        )
+
+    def test_regeneration_rejects_links_to_removed_support_without_writes(self):
+        output = self.configure_generated_navigation()
+        page = self.generated / "classes/hsbemulator.mdx"
+        page.write_text("# API\n[Map](../../../../classes/addressmap)\n")
+        ARCHIVE.normalize_generated_links(self.fern)
+        shutil.rmtree(output / "emulation/classes")
+        before = ARCHIVE.inventory(self.fern)
+        with self.assertRaisesRegex(ValueError, "missing or unmounted generated link"):
+            ARCHIVE.normalize_generated_links(self.fern)
+        self.assertEqual(ARCHIVE.inventory(self.fern), before)
+
+    def test_regeneration_keeps_nested_public_pages_and_prunes_hidden_only_folders(
+        self,
+    ):
+        output = self.configure_generated_navigation()
+        ARCHIVE.normalize_generated_links(self.fern)
+        classes = output / "emulation/classes"
+        nested = classes / "nested/AddressMap.mdx"
+        nested.parent.mkdir()
+        (classes / "AddressMap.mdx").rename(nested)
+        structs = output / "emulation/structs"
+        for page in structs.glob("*.mdx"):
+            page.unlink()
+        hidden = structs / "_internal/Hidden.mdx"
+        hidden.parent.mkdir()
+        hidden.write_text("# Hidden\n")
+        (structs / "overview.mdx").write_text("# Overview\n")
+
+        ARCHIVE.normalize_generated_links(self.fern)
+        paths, _ = ARCHIVE.navigation(self.fern, ARCHIVE.SITE, generated_only=True)
+        self.assertEqual(
+            paths[nested.resolve()],
+            ARCHIVE.SITE + "/api-reference/emulation-types/classes/nested/addressmap",
+        )
+        self.assertNotIn(hidden.resolve(), paths)
+        sections = ARCHIVE.load_yaml(self.fern / "index.yml")["navigation"][-1][
+            "contents"
+        ]
+        support = next(n for n in sections if n.get("slug") == "emulation-types")
+        self.assertFalse(
+            any(n.get("folder", "").endswith("/structs") for n in support["contents"])
+        )
+
+    def test_snapshot_api_overlay_preserves_original_authored_guide_and_links(self):
+        prepared_fern = self.root / "prepared/fern"
+        shutil.copytree(self.fern, prepared_fern)
+        (prepared_fern.parent / "intro.mdx").write_text("# Untrusted copied guide\n")
+        relative = "generated/api-reference/cpp/emulation/hololink/namespaces/emulation/classes/hsbemulator.mdx"
+        header = self.guide.parent.parent / "src/released.hpp"
+        header.parent.mkdir()
+        header.write_text("class ReleasedHeader {};\n")
+        header_link = os.path.relpath(header, (self.fern / relative).parent)
+        (prepared_fern / relative).write_text(
+            "# Prepared real API\n[Header](" + header_link + ")\n"
+        )
+        before = ARCHIVE.inventory(self.guide)
+        overlay_before = ARCHIVE.inventory(prepared_fern)
+        ARCHIVE.prepare_snapshot(
+            self.guide, self.snapshot, self.provenance, api_fern=prepared_fern
+        )
+        self.assertEqual(
+            (
+                self.snapshot / "generated" / Path(relative).relative_to("generated")
+            ).read_text(),
+            "# Prepared real API\n[Header](https://github.com/nvidia-holoscan/holoscan-sensor-bridge/blob/2.7.0/src/released.hpp)\n",
+        )
+        self.assertIn("# Introduction", (self.snapshot / "intro.mdx").read_text())
+        self.assertNotIn("Untrusted", (self.snapshot / "intro.mdx").read_text())
+        self.assertEqual(ARCHIVE.inventory(self.guide), before)
+        self.assertEqual(ARCHIVE.inventory(prepared_fern), overlay_before)
+        with self.assertRaisesRegex(ValueError, "outside the source tree"):
+            ARCHIVE.prepare_snapshot(
+                self.guide,
+                prepared_fern / "invalid",
+                self.provenance,
+                api_fern=prepared_fern,
+            )
 
     def test_snapshot_scopes_pages_namespace_links_and_attributes(self):
         self.freeze()

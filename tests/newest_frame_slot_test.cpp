@@ -64,7 +64,7 @@ namespace {
 // compute() has not taken replaces it, and is counted.
 TEST(NewestFrameSlot, NotifiesOnlyWhenTheSlotWasEmpty)
 {
-    std::array<int, 3> frames { 1, 2, 3 };
+    std::array<int, 3> frames { { 1, 2, 3 } };
     Slot slot;
 
     auto stored = slot.store(&frames[0]);

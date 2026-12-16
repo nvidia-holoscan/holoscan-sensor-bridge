@@ -3,13 +3,15 @@
     "id": "hsb-ip-packetizer-001",
     "question": "Use hsb-ip-packetizer to choose packetizer fields for two Sensor RX interfaces. RX0 is 512 bits and must split each input word into four 128-bit virtual streams; RX1 is pass-through.",
     "expected_skill": "hsb-ip-packetizer",
-    "ground_truth": "The agent reads the hsb-ip-packetizer SKILL.md, recognizes this as Standalone SVH, gathers only missing packetizer-specific facts, derives all packetizer arrays together, emits only packetizer localparams, and explains how the settings support RX0 split and RX1 pass-through.",
+    "ground_truth": "The agent reads hsb-ip-packetizer, recognizes this as Standalone SVH, applies the static capability gate (static maps write only VP0, so they cannot produce four distinct virtual streams), explains why programmable mode is needed for RX0, keeps RX1 bypassed, and writes the arrays with RX0 as the rightmost entry.",
     "expected_behavior": [
       "The agent reads hsb-ip-packetizer/SKILL.md before taking action",
       "The agent recognizes the request as Standalone SVH",
-      "The agent derives values from the stated RX widths and split intent",
-      "The agent emits SIF_RX_PACKETIZER_EN plus peer arrays at SENSOR_RX_IF_INST length because one interface is enabled",
-      "The agent uses ignored placeholder values for the disabled RX1 peer-array entries",
+      "The agent explains that a static pattern writes only VP0 and cannot split one input word into four distinct virtual streams",
+      "The agent does not run Add Catalog Pattern or generate a static map for the split",
+      "The agent selects programmable mode 1 for RX0 with VP count 4 and 128-bit virtual ports, stating the reason",
+      "The agent keeps RX1 in bypass mode 0",
+      "The agent writes positional arrays with RX0 as the rightmost entry, such as SIF_RX_PACKETIZER_EN = {0, 1}",
       "The agent does not emit or modify non-packetizer macros",
       "The agent tells the user to validate the full file with hsb-ip-def"
     ]
@@ -18,13 +20,15 @@
     "id": "hsb-ip-packetizer-002",
     "question": "hsb-ip-def is generating my HOLOLINK_def.svh and needs packetizer values. RX0 should rearrange 16-bit lanes into four virtual streams; RX1 should stay pass-through.",
     "expected_skill": "hsb-ip-packetizer",
-    "ground_truth": "The agent reads the hsb-ip-packetizer SKILL.md, recognizes this as Def-Skill Handoff, loads the handoff contract, emits a labeled packetizer_profile_overlay YAML block first, and leaves final merge, generation, and full validation to hsb-ip-def.",
+    "ground_truth": "The agent reads hsb-ip-packetizer, recognizes this as Def-Skill Handoff, applies the static capability gate (four distinct virtual streams cannot come from a VP0-only static map), emits a packetizer_profile_overlay with programmable mode for RX0 as the rightmost list entry and bypass for RX1, and leaves final merge, generation, and full validation to hsb-ip-def.",
     "expected_behavior": [
       "The agent reads hsb-ip-packetizer/SKILL.md before taking action",
       "The agent recognizes the request as Def-Skill Handoff",
       "The agent gathers only packetizer facts not already supplied by the def flow",
       "The agent loads references/handoff-contract.md",
-      "The agent emits packetizer_profile_overlay before explanation",
+      "The agent explains that static mode 2 writes only VP0, so the four-stream split needs programmable mode 1",
+      "The agent emits packetizer_profile_overlay before the explanation",
+      "The overlay lists RX0 last, for example sif_rx_packetizer_en: [0, 1] and sif_rx_vp_count: [1, 4], with sort resolution 16 for RX0",
       "The agent includes only packetizer profile keys in the overlay",
       "The agent states that hsb-ip-def remains responsible for merging and full validation"
     ]
@@ -40,6 +44,180 @@
       "The agent says no packetizer fields are needed when SENSOR_RX_IF_INST is disabled",
       "The agent does not emit SIF_RX_PACKETIZER_EN or peer arrays",
       "The agent avoids configuring runtime APB pattern-RAM behavior"
+    ]
+  },
+  {
+    "id": "hsb-ip-packetizer-004",
+    "question": "Use hsb-ip-packetizer for SENSOR_RX_IF_INST=1, Sensor RX 0, on supported unmodified HSB IP rev 16'h2609. The 32-bit CSI-2 RAW10 stream must become exactly three 10-bit pixels plus two clear bits in every 32-bit output word for my ISP. Each line presents 2400 input bus bytes, with 1080 lines per frame at 60 fps. Do not enable 64-byte boundary padding.",
+    "expected_skill": "hsb-ip-packetizer",
+    "ground_truth": "The agent uses the verified HSB IP rev 2609 static packetizer, selects the existing PKT_CSI2_RAW10 catalog pattern because both input format and requested output layout match, emits mode 2 and SIF_RX_PCK_PATTERNS, and explains the resource benefit and build-time limitation.",
+    "expected_behavior": [
+      "The agent verifies both the RAW10 source format and requested output layout match the catalog",
+      "The agent recognizes that the bundled HSB IP rev 2609 reference includes packetizer_static.sv, packetizer_pkg.sv, and SIF_RX_PCK_PATTERNS support",
+      "The agent selects SIF_RX_PACKETIZER_EN value 2",
+      "The agent emits PKT_CSI2_RAW10 in SIF_RX_PCK_PATTERNS",
+      "The agent explains that static mode removes programmable pattern RAM and the general sorting network",
+      "The agent explains that runtime can select the compiled pattern or bypass but cannot add a pattern",
+      "The agent emits a bold Required software register programming block with the pattern ID, effective addresses, and complete 32-bit values",
+      "The agent does not invoke a separate static packetizer skill"
+    ]
+  },
+  {
+    "id": "hsb-ip-packetizer-005",
+    "question": "Add a build-time static packetizer transform for my custom packed camera format. It is not present in packetizer_pkg.sv.",
+    "expected_skill": "hsb-ip-packetizer",
+    "ground_truth": "The agent uses the integrated Add Catalog Pattern workflow, loads the required references, recognizes that the request lacks the exact repeating input layout, and asks one concrete layout question without generating files or claiming a result.",
+    "expected_behavior": [
+      "The agent loads references/static-pattern-generation.md and references/static-hardware-integration.md",
+      "The agent asks one question for the exact repeating input bit layout before asking later output-layout, width, source-tree, and sizing questions",
+      "The agent does not invent a selector map, assign an ID, generate packetizer_pkg.sv, or return static_packetizer_catalog_result while required facts are missing",
+      "The agent explains that eventual generation requires at most 16 rows and two-repeat semantic simulation",
+      "The agent states that adding a verified pattern will require rebuilding the FPGA image"
+    ]
+  },
+  {
+    "id": "hsb-ip-packetizer-006",
+    "question": "I have a CSI-2 RAW10 camera feeding a hardware ISP. I do not know whether I need swizzling or 16-bit alignment. Please choose the HSB packetizer settings.",
+    "expected_skill": "hsb-ip-packetizer",
+    "ground_truth": "The agent uses the Camera / Hardware ISP Quick Path, asks for the per-interface SIF_RX_WIDTH, explains the supplied RAW10 output layout, and requires confirmation that this exact layout matches the ISP contract before selecting the static RAW10 pattern. It does not require packetizer jargon or infer behavior from a platform name.",
+    "expected_behavior": [
+      "The agent loads references/camera-isp-quick-path.md",
+      "The agent does not ask the user to distinguish swizzling from rearrangement",
+      "The agent does not assume one 16-bit word per pixel",
+      "The agent asks for SIF_RX_WIDTH rather than using DATAPATH_WIDTH as the map selector",
+      "The agent explains that PKT_CSI2_RAW10 produces three 10-bit pixels plus two clear bits per 32-bit word",
+      "The agent asks only for SIF_RX_WIDTH in this turn and states that the exact ISP output contract must be confirmed in a later turn before selecting a pattern",
+      "The agent does not emit enabled fields or software register writes until width and output contract are confirmed",
+      "The agent explains that, after confirmation, static mode 2 with PKT_CSI2_RAW10 allows runtime selection or bypass but cannot add a pattern"
+    ]
+  },
+  {
+    "id": "hsb-ip-packetizer-007",
+    "question": "My sensor is connected to a Thor platform. Should I always enable the packetizer?",
+    "expected_skill": "hsb-ip-packetizer",
+    "ground_truth": "The agent does not infer packetizer use from Thor alone. It asks whether camera data feeds a hardware ISP or uses another path such as RoCE/UDP, then bases packetization on the downstream data-layout contract.",
+    "expected_behavior": [
+      "The agent does not say every Thor path requires packetization",
+      "The agent distinguishes a hardware-ISP camera path from RoCE/UDP transport",
+      "The agent asks what downstream block consumes the Sensor RX data",
+      "The agent uses bypass when the actual consumer accepts the incoming layout unchanged",
+      "The agent distinguishes build-time mode 0 from runtime bypass that leaves static hardware in the image",
+      "The agent uses the camera/ISP quick path only when the stream feeds a hardware ISP"
+    ]
+  },
+  {
+    "id": "hsb-ip-packetizer-008",
+    "question": "I was using the 32-bit RAW10 profile, but now the ISP contract requires CSI-2 RAW14 as exactly one zero-padded 16-bit lane per pixel. Add that static pattern; do not assume the new build supports only the old 32-bit width.",
+    "expected_skill": "hsb-ip-packetizer",
+    "ground_truth": "The agent recognizes the known RAW14-to-zero-padded-16 candidate but does not inherit 32-bit width from the prior profile. Following the one-question-per-turn rule, it first asks which SIF_RX_WIDTH values the new FPGA build must support and does not generate or modify files yet.",
+    "expected_behavior": [
+      "The agent loads references/static-pattern-generation.md and references/static-hardware-integration.md",
+      "The agent confirms that one zero-padded 16-bit lane per RAW14 pixel is the downstream ISP contract",
+      "The agent asks which SIF_RX_WIDTH values must be supported rather than assuming only 32 bits from the earlier profile",
+      "The agent distinguishes the bundled known catalog from a verified live catalog",
+      "The agent does not locate, generate, or modify production files before required widths and later source paths are confirmed",
+      "The agent states that eventual production work uses customer-owned sources and a staged candidate, not an installed skill or old prototype",
+      "The agent explains that RAW14 padded to 16 expands output/input by 8/7 and requires boundary facts before exact frame sizing"
+    ]
+  },
+  {
+    "id": "hsb-ip-packetizer-009",
+    "question": "I'm integrating the Holoscan Sensor Bridge IP on our own FPGA board. Our new static packetizer pattern was assigned catalog ID 3. Which APB register writes should our host software make to enable it on Sensor RX interface 2? We do not need 64-byte padding.",
+    "expected_skill": "hsb-ip-packetizer",
+    "ground_truth": "The agent gives an unmistakable Required software register programming block: Sensor RX 2 base is 0x01020000; write pattern ID 3 to pack_scratch at 0x01020000, then write 0x10000000 to pack_ctrl at 0x0102000C. It explains runtime enable, bypass, tuser[0], and that static mode must not program pattern RAM.",
+    "expected_behavior": [
+      "The response contains a bold Required software register programming label",
+      "The agent computes Sensor RX 2 base as 0x01020000",
+      "The agent writes 0x00000003 to pack_scratch at 0x01020000",
+      "The agent writes 0x10000000 to pack_ctrl at 0x0102000C",
+      "The agent explains that pack_ctrl bit 28 enables packetizer processing",
+      "The agent states that tuser[0] must be zero or the transaction bypasses the transform",
+      "The agent says not to write pack_ram_addr at +0x04 or pack_ram_data at +0x08 in static mode",
+      "The agent states that register selection should be changed while idle and applies to the next transaction"
+    ]
+  },
+  {
+    "id": "hsb-ip-packetizer-010",
+    "question": "My MIPI camera feeds an AGX Thor hardware ISP and the pixels look wrong. I do not know what swizzling, SIF_RX_WIDTH, or byte alignment mean. Do I need the packetizer?",
+    "expected_skill": "hsb-ip-packetizer",
+    "ground_truth": "The agent gives a conditional novice explanation: packetization is needed only for an input/output layout mismatch, while wrong pixels may come from sensor/ISP configuration. It asks for facts the user can provide, offers to locate SIF_RX_WIDTH from configuration, and confirms the exact ISP output contract before choosing a pattern.",
+    "expected_behavior": [
+      "The agent explains incoming CSI-2 packing and the ISP output contract as separate concepts",
+      "The agent does not ask the user to define swizzling or guess alignment",
+      "If SIF_RX_WIDTH is unknown, the agent asks for the relevant def/configuration line and Sensor RX index",
+      "The agent does not select RAW10 or RAW12 solely from the format name",
+      "The agent mentions sensor mode, bit depth, byte order, stride, ISP configuration, pattern ID, runtime enable, and bypass as diagnostic possibilities",
+      "The agent recommends comparing runtime bypass with the selected pattern before declaring packetization the fix"
+    ]
+  },
+  {
+    "id": "hsb-ip-packetizer-011",
+    "question": "A CUDA kernel currently unpacks and reorders every fixed RAW12 frame before our hardware ISP. Can HSB do that so the GPU is available for inference?",
+    "expected_skill": "hsb-ip-packetizer",
+    "ground_truth": "The agent explains that a fixed, exact bit transform may move recurring preprocessing and memory traffic into static FPGA logic, but verifies the ISP contract first and does not claim arbitrary image processing or unmeasured performance gains.",
+    "expected_behavior": [
+      "The agent asks what exact output layout the CUDA kernel produces",
+      "The agent confirms whether contiguous packed RAW12 without per-pixel padding matches the ISP",
+      "The agent explains possible removal of recurring GPU compute and frame-buffer reads/writes",
+      "The agent does not promise latency, throughput, or GPU gains without measurements",
+      "The agent states that packetization does not demosaic, color-convert, denoise, resize, or perform arbitrary arithmetic",
+      "The agent explains static FPGA resource savings and the build-time catalog limitation"
+    ]
+  },
+  {
+    "id": "hsb-ip-packetizer-012",
+    "question": "On supported unmodified HSB IP rev 16'h2609, SENSOR_RX_IF_INST=1 and Sensor RX 0 is 32 bits and switches camera modes at runtime. The ISP requires RAW10 as exactly three 10-bit pixels plus two clear bits per 32-bit word, and RAW12 as the supplied contiguous packed 12-bit stream with no per-pixel padding. RAW10 lines present 2400 input bus bytes; RAW12 lines present 2880. Both modes use 1080 lines per frame at 60 fps. Compile both patterns, allow runtime switching without rebuilding, and leave 64-byte boundary padding disabled.",
+    "expected_skill": "hsb-ip-packetizer",
+    "ground_truth": "The agent compiles both masks in mode 2, explains synthesis mask versus runtime ID selection, and gives complete writes for RAW10 ID 1, RAW12 ID 2, and bypass.",
+    "expected_behavior": [
+      "The agent emits PKT_CSI2_RAW10 | PKT_CSI2_RAW12 in the static mask",
+      "The agent explains that the mask compiles both patterns while pack_scratch selects exactly one",
+      "The agent says switching between retained IDs requires no FPGA rebuild",
+      "The agent gives RX0 writes for ID 1, ID 2, runtime enable, and bypass",
+      "The agent includes pack_ctrl bit meanings, tuser[0], idle-boundary behavior, and no pattern-RAM writes"
+    ]
+  },
+  {
+    "id": "hsb-ip-packetizer-013",
+    "question": "A 1920-pixel RAW10 line is exactly 2400 packed input bytes on a 32-bit Sensor RX. There are 1080 lines per frame at 60 fps. The ISP uses the three-pixels-plus-two-clear-bits RAW10 pattern. Calculate input and output frame sizes and bandwidth, with 64-byte line padding enabled.",
+    "expected_skill": "hsb-ip-packetizer",
+    "ground_truth": "The agent uses the repeat equations: RAW10 consumes 60 and emits 64 bytes per repeat, so 40 repeats produce 2560 bytes per line. It is already 64-byte aligned, so padding adds zero. Input frame is 2,592,000 bytes and output frame is 2,764,800 bytes. Input rate is 1,244,160,000 bit/s and output rate is 1,327,104,000 bit/s before transport overhead.",
+    "expected_behavior": [
+      "The agent loads references/bandwidth-and-sizing.md",
+      "The agent states L=15, R=16, and expansion ratio 16/15",
+      "The agent calculates 2560 output bytes per line and zero additional 64-byte padding",
+      "The agent calculates 2592000 input bytes and 2764800 output bytes per frame",
+      "The agent calculates 1244160000 input bit/s and 1327104000 output bit/s",
+      "The agent says the values exclude Ethernet, RoCE, CoE, and other transport overhead",
+      "The agent warns that clear bits consume real output bandwidth"
+    ]
+  },
+  {
+    "id": "hsb-ip-packetizer-014",
+    "question": "Our proprietary sensor has a fixed 32-bit layout and software shuffles four 8-bit fields on every sample. Can you bake this into HSB?",
+    "expected_skill": "hsb-ip-packetizer",
+    "ground_truth": "The agent treats the request as a promising static-offload candidate but does not invent the map. Following the one-question-per-turn rule, it asks first for the exact input-to-output bit-range mapping and does not generate customer-owned sources yet.",
+    "expected_behavior": [
+      "The agent asks for exact input and output bit ranges rather than interpreting shuffle",
+      "The agent asks only one missing-layout question in this turn and defers CLEAR-bit, repeat-boundary, supported-width, Sensor RX index, padding, and sizing questions to later turns",
+      "The agent explains potential CPU/GPU and memory-traffic offload with a measurement caveat",
+      "The agent states that two-repeat semantic simulation is required before package generation",
+      "The agent does not promise exact writes, generate a package, or splice SystemVerilog while required facts are missing"
+    ]
+  },
+  {
+    "id": "hsb-ip-packetizer-015",
+    "question": "My line is 100 input bytes, but the selected pattern consumes 12 bytes per repeat. What will the output line and frame size be?",
+    "expected_skill": "hsb-ip-packetizer",
+    "ground_truth": "The agent does not multiply 100 bytes by the expansion ratio. 100 bytes is 8 full 12-byte repeats plus a 4-byte tail. The hardware completes the final repeat by emitting its remaining rows with zero-filled input beats, so the line emits 9 repeats' worth of output (9 x output bytes per repeat, plus 64-byte padding if enabled). The agent asks for the missing facts it needs for exact numbers: the pattern or SIF_RX_WIDTH (which gives output bytes per repeat and confirms that 100 bytes is whole bus beats) and the boundaries per frame. It says the tail outputs sourced from zero-filled beats are not sensor data, and asks the user to confirm that the consumer ignores them, or to fill upstream to whole repeats or change the boundary packing.",
+    "expected_behavior": [
+      "The agent detects that the boundary ends mid-repeat (8 full repeats plus 4 bytes)",
+      "The agent does not apply the simple expansion ratio to 100 bytes",
+      "The agent states that the final partial repeat is completed with zero-filled input beats, giving 9 repeats of output per line",
+      "The agent asks for the pattern or width and boundaries per frame instead of inventing output bytes per repeat or a frame size",
+      "The agent asks the user to confirm a tail option: the consumer ignores the zero-filled tail outputs, upstream fill to whole repeats, or a changed boundary packing",
+      "The agent does not invent a tail-schedule format or tail selector map",
+      "The agent mentions that input tkeep is ignored and the boundary must be whole input beats"
     ]
   }
 ]

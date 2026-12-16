@@ -37,7 +37,7 @@ add_executable(hololink_pcie_identity
 target_link_libraries(hololink_pcie_identity
     PRIVATE
         hololink::module
-        hololink::hsb_pcie::abi_headers
+        hololink::core_pcie::abi_headers
 )
 
 install(TARGETS hololink_pcie_identity
