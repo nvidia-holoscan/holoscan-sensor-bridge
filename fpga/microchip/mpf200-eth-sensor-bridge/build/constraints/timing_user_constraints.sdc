@@ -1,11 +1,6 @@
 # #################################################################################################################################################
 # -- Copyright 2025-2026 Microchip Technology Inc. and its subsidiaries
 # --
-# -- Subject to your compliance with the terms and conditions of the license agreement accompanying
-# -- this RTL, you may use this Microchip RTL and any derivatives exclusively with Microchip
-# -- products. You are responsible for complying with third party license terms applicable to your
-# -- use of third party RTL (including open source RTL) that may accompany this Microchip RTL.
-# --
 # -- Redistribution and use in source and binary forms, with or without
 # -- modification, are permitted provided that the following conditions
 # -- are met:
