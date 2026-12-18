@@ -187,19 +187,6 @@ def run(
     try:
         cuda_driver.cuCtxSetCurrent(cu_context)
 
-        # The rev 2 board carries 4 sensors (one SIF each) on 2 data planes. Register that topology
-        # for its UUID before enumerating: find_channel() applies the strategy registered for the
-        # board's UUID, and use_sensor() range-checks the sensor number against it. Kept as the old
-        # app had it; it replaces enumerator.cpp's built-in strategy for this UUID
-        # (MICROCHIP_POLARFIRE_R2_UUID), which has the same topology plus board_description and
-        # gpio_pin_count metadata. The old pybind11 binding defaulted additional_metadata to an
-        # empty Metadata; this one requires it.
-        uuid_strategy = hl.BasicEnumerationStrategy(
-            hl.Metadata(), total_sensors=4, total_dataplanes=2, sifs_per_sensor=1
-        )
-        rev2_uuid = "48484948-5045-4848-4853-564845484850"
-        hl.set_uuid_strategy(rev2_uuid, uuid_strategy)
-
         print(f"Enumerating HSB board at {hololink_ip}...")
         channel_metadata = hl.find_channel(hololink_ip)
         # use_sensor() edits the metadata in place, so every sensor gets its own copy.

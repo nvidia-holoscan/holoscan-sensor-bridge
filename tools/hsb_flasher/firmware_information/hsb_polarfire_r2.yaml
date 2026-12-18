@@ -22,3 +22,8 @@ firmware_versions:
       - location: https://ww1.microchip.com/downloads/aemDocuments/documents/FPGA/SOCDesignFiles/PF_HSB_c2_2606.spi
         md5: 33b6ce2c61a33268cd7bb5d719d5a86a
         size: 6135712
+  - version: 0x2609
+    cpnx:
+      - location: https://ww1.microchip.com/downloads/aemDocuments/documents/FPGA/SOCDesignFiles/PF_ESB_HSB2609.spi
+        md5: f8ffe259d5123d329aa6f6da968f8e1e
+        size: 6135712        

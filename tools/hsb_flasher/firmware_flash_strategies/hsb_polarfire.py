@@ -35,6 +35,9 @@ from typing import Optional
 
 # SPI flash command set
 BLOCK_SIZE = 128
+# The HSB SPI buffer holds 256 bytes. A READ_DATA transaction uses five bytes
+# for the opcode and four-byte address, leaving 251 bytes for readback.
+VERIFY_BLOCK_SIZE = 251
 ERASE_SIZE = 64 * 1024
 WRITE_ENABLE = 0x06
 ENABLE_RESET = 0x66
@@ -42,6 +45,7 @@ RESET = 0x99
 BYTE_ADDRESS_3 = 0xB7
 BLOCK_ERASE = 0xD8
 PAGE_PROGRAM = 0x02
+READ_DATA = 0x03
 STATUS = 0x05
 START_ADDR = 0xA00000
 
@@ -78,6 +82,48 @@ def _wait_for_spi_ready(in_spi):
             raise RuntimeError("SPI STATUS read timed out waiting for flash ready")
 
 
+def _verify_spi_content(in_spi, content):
+    """Read the programmed image back and compare every byte."""
+    total_length = len(content)
+    for offset in range(0, total_length, VERIFY_BLOCK_SIZE):
+        address = START_ADDR + offset
+        read_count = min(VERIFY_BLOCK_SIZE, total_length - offset)
+        command_bytes = [
+            READ_DATA,
+            (address >> 24) & 0xFF,
+            (address >> 16) & 0xFF,
+            (address >> 8) & 0xFF,
+            address & 0xFF,
+        ]
+        reply = bytes(_spi_command(in_spi, command_bytes, read_count=read_count))
+        if len(reply) < read_count:
+            raise RuntimeError(
+                f"SPI verify read at {address:#x} returned {len(reply)} bytes; "
+                f"expected at least {read_count}"
+            )
+        actual = reply[-read_count:]
+        expected = bytes(content[offset : offset + read_count])
+        if actual != expected:
+            mismatch = next(
+                index
+                for index, (actual_byte, expected_byte) in enumerate(
+                    zip(actual, expected)
+                )
+                if actual_byte != expected_byte
+            )
+            mismatch_address = address + mismatch
+            raise RuntimeError(
+                f"SPI verification failed at {mismatch_address:#x}: "
+                f"read {actual[mismatch]:#04x}, expected {expected[mismatch]:#04x}"
+            )
+        print(
+            f"verifying spi: {offset}/{total_length}",
+            end="\r",
+            flush=True,
+        )
+    print(f"verified spi: {total_length}/{total_length}")
+
+
 def _flash_polarfire_esb(ip_address: str, spi_path: str, traditional: bool) -> bool:
     # Lazy import so `supports()` / module load works in environments where
     # the hololink package isn't installed (e.g. lint / unit smoke tests).
@@ -85,21 +131,11 @@ def _flash_polarfire_esb(ip_address: str, spi_path: str, traditional: bool) -> b
 
     if traditional:
 
-        def manual_enumeration(ip_address, interface=""):
-            """Build a metadata blob for a board that never answered bootp.
-
-            `interface` names the NIC control-plane requests should leave by;
-            it is what enumeration would have recorded from the bootp reply's
-            IP_PKTINFO. The default of "" resolves to ifindex 0, which leaves
-            egress selection to the routing table -- the behavior this path
-            has always had. Pass a real NIC name when the routing table cannot
-            pick correctly, e.g. two boards on overlapping data-plane subnets.
-            """
+        def manual_enumeration(ip_address):
             m = {
                 "control_port": 8192,
                 "hsb_ip_version": 0x2502,
                 "peer_ip": ip_address,
-                "interface": interface,
                 "sequence_number_checking": 0,
                 "serial_number": "100",
                 "fpga_uuid": "ed6a9292-debf-40ac-b603-a24e025309c1",
@@ -127,7 +163,6 @@ def _flash_polarfire_esb(ip_address: str, spi_path: str, traditional: bool) -> b
 
             in_spi = traditional_peripherals_py.get_traditional_spi(
                 peer_ip=channel_metadata["peer_ip"],
-                peer_interface=channel_metadata["interface"],
                 control_port=channel_metadata["control_port"],
                 serial_number=channel_metadata["serial_number"],
                 spi_address=0x03000000,
@@ -150,10 +185,11 @@ def _flash_polarfire_esb(ip_address: str, spi_path: str, traditional: bool) -> b
         con_len = len(content) + START_ADDR
         tot_len = len(content)
         _spi_command(in_spi, [0x01, 0])
+        _wait_for_spi_ready(in_spi)
+        # Four-byte address mode remains enabled until reset or power-down.
+        _spi_command(in_spi, [BYTE_ADDRESS_3])
         for erase_add in range(START_ADDR, con_len, ERASE_SIZE):
-            _wait_for_spi_ready(in_spi)
             _spi_command(in_spi, [WRITE_ENABLE])
-            _spi_command(in_spi, [BYTE_ADDRESS_3])
             page_erase = [
                 BLOCK_ERASE,
                 (erase_add >> 24) & 0xFF,
@@ -166,9 +202,7 @@ def _flash_polarfire_esb(ip_address: str, spi_path: str, traditional: bool) -> b
             for addr in range(
                 erase_add, min(con_len, erase_add + ERASE_SIZE), BLOCK_SIZE
             ):
-                _wait_for_spi_ready(in_spi)
                 _spi_command(in_spi, [WRITE_ENABLE])
-                _spi_command(in_spi, [BYTE_ADDRESS_3])
                 command_bytes = [
                     PAGE_PROGRAM,
                     (addr >> 24) & 0xFF,
@@ -182,11 +216,16 @@ def _flash_polarfire_esb(ip_address: str, spi_path: str, traditional: bool) -> b
                 )
                 print(f"writing to spi: {offset}/{tot_len}", end="\r")
                 _wait_for_spi_ready(in_spi)
-        _wait_for_spi_ready(in_spi)
+
+        print("Verifying SPI flash contents", end="\r")
+        _verify_spi_content(in_spi, content)
+
         _spi_command(in_spi, [ENABLE_RESET])
         _spi_command(in_spi, [RESET])
         _wait_for_spi_ready(in_spi)
 
+        # Request PolarFire System Services IAP programming from the verified
+        # image stored at IAP_IMG_START_ADDR.
         hololink.write_uint32(PFSRV_ADDR + PFSRV_CMD_OFFSET, PFSRV_IAP_PROGRAM_OP)
         hololink.write_uint32(PFSRV_ADDR + PFSRV_MBX_WRCNT, 0x1)
         hololink.write_uint32(PFSRV_ADDR + PFSRV_MBX_WADDR, 0x0)
@@ -202,6 +241,7 @@ def _flash_polarfire_esb(ip_address: str, spi_path: str, traditional: bool) -> b
 class HSBPolarFireEsbFlasherBase(ABC):
     """Base class for HSB PolarFire ESB flashers."""
 
+    # Rev1 FPGA is not officially supported.
     FPGA_UUID = "ed6a9292-debf-40ac-b603-a24e025309c1"
     FPGA_UUID_R2 = "48484948-5045-4848-4853-564845484850"
 
