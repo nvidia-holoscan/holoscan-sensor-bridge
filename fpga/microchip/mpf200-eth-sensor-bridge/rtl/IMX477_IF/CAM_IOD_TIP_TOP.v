@@ -1,12 +1,4 @@
 //=================================================================================================
-//-- File Name                           : CAM_IOD_TIP_TOP.v
-
-//-- Targeted device                     : PolarFire
-//-- Description                         : CAM_IOD_TIP_TOP Deserializes high-speed external digital data input and   
-//--                                       The MIPI Training Lite IP dynamically aligns MIPI high-speed data lanes with the clock inside
-//--					   				   PolarFire FPGAs. 
-//--
-//=================================================================================================
 //-- Copyright 2025-2026 Microchip Technology Inc. and its subsidiaries
 //--
 //-- Subject to your compliance with the terms and conditions of the license agreement accompanying
@@ -36,6 +28,14 @@
 //-- CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 //-- OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 //-- OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//=================================================================================================
+//-- File Name                           : CAM_IOD_TIP_TOP.v
+
+//-- Targeted device                     : PolarFire
+//-- Description                         : CAM_IOD_TIP_TOP Deserializes high-speed external digital data input and   
+//--                                       The MIPI Training Lite IP dynamically aligns MIPI high-speed data lanes with the clock inside
+//--					   PolarFire FPGAs. 
+//--
 //=================================================================================================
 
 `timescale 1ns / 100ps

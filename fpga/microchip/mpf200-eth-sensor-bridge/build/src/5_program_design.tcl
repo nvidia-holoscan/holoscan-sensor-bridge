@@ -31,6 +31,8 @@
 ##################################################################################################################################################
 # Generate FPGA Array Data
 ## run_tool -name GENERATEPROGRAMMINGDATA
+# Generate FPGA Array Data
+## run_tool -name GENERATEPROGRAMMINGDATA
 run_tool_wrapper "run_tool -name GENERATEPROGRAMMINGDATA"
 
                   
@@ -117,7 +119,17 @@ export_prog_job \
 puts "Exported job file successfully\n"
 
 
-file copy -force ${PrjLocation}/designer/PF_ESB_top/export/${Prjname}.ppd ../bitfile/
-file copy -force ${PrjLocation}/designer/PF_ESB_top/export/${Prjname}.spi ../bitfile/
-
+set BitfileDir [file normalize [file join [pwd] .. bitfile]]
+set ExportDir  ${PrjLocation}/designer/PF_ESB_top/export
+file mkdir $BitfileDir
+foreach ext {ppd spi job} {
+    set src ${ExportDir}/${Prjname}.${ext}
+    if {![file exists $src]} {
+        puts "ERROR: expected export file not found: $src"
+        return -code error "missing export file: $src"
+    }
+    file copy -force -- $src [file join $BitfileDir ${Prjname}.${ext}]
+}
+puts "Bit files copied to $BitfileDir\n"
 puts "Full design flow passed execution\n"	
+

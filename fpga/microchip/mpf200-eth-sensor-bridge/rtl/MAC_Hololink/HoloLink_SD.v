@@ -1,11 +1,4 @@
 //=================================================================================================
-//-- File Name                           : HoloLink_SD.v
-
-//-- Targeted device                     : PolarFire
-//-- Description                         : configures camera sensors, captures and processes their data,  
-//--                                       And transmits the results to an Ethernet MAC interface. 
-//--
-//=================================================================================================
 //-- Copyright 2025-2026 Microchip Technology Inc. and its subsidiaries
 //--
 //-- Subject to your compliance with the terms and conditions of the license agreement accompanying
@@ -35,6 +28,13 @@
 //-- CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 //-- OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 //-- OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//=================================================================================================
+//-- File Name                           : HoloLink_SD.v
+
+//-- Targeted device                     : PolarFire
+//-- Description                         : configures camera sensors, captures and processes their data,  
+//--                                       And transmits the results to an Ethernet MAC interface. 
+//--
 //=================================================================================================
 `timescale 1ns / 100ps
 
@@ -613,7 +613,7 @@ BIBUF BIBUF_9(
 glitch_filter #( 
         .DATA_WIDTH   ( 10 ),
         .FILTER_DEPTH ( 4 ),
-        .RESET_VALUE  ( 0 ) )
+        .RESET_VALUE  ( 1 ) )
 glitch_filter_0(
         // Inputs
         .clk      ( i_hif_clk ),

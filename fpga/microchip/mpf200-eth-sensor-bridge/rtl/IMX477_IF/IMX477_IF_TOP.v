@@ -1,11 +1,4 @@
 //=================================================================================================
-//-- File Name                           : IMX477_IF_TOP.v
-
-//-- Targeted device                     : PolarFire
-//-- Description                         : Camera Interface which takes sensor data and converts into AXIs data.  
-//--                                       
-//--
-//=================================================================================================
 //-- Copyright 2025-2026 Microchip Technology Inc. and its subsidiaries
 //--
 //-- Subject to your compliance with the terms and conditions of the license agreement accompanying
@@ -35,6 +28,13 @@
 //-- CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 //-- OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 //-- OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//=================================================================================================
+//-- File Name                           : IMX477_IF_TOP.v
+//
+//-- Targeted device                     : PolarFire
+//-- Description                         : Camera Interface which takes sensor data and converts into AXIs data.  
+//--                                       
+//--
 //=================================================================================================
 
 `timescale 1ns / 100ps

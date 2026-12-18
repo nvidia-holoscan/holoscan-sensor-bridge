@@ -470,13 +470,13 @@ def main():
     parser.add_argument(
         "--window-height",
         type=int,
-        default=1080,  # arbitrary default
+        default=1080 // 2,  # arbitrary default
         help="Set the height of the displayed window",
     )
     parser.add_argument(
         "--window-width",
         type=int,
-        default=1920,  # arbitrary default
+        default=1920 // 2,  # arbitrary default
         help="Set the width of the displayed window",
     )
     parser.add_argument(

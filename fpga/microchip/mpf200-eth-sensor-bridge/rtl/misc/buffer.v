@@ -1,11 +1,4 @@
 //=================================================================================================
-//-- File Name                           : buffer_lp.v
-
-//-- Targeted device                     : PolarFire
-//-- Description                         : Buffer Module  
-//--                                       
-//--
-//=================================================================================================
 //-- Copyright 2025-2026 Microchip Technology Inc. and its subsidiaries
 //--
 //-- Subject to your compliance with the terms and conditions of the license agreement accompanying
@@ -35,6 +28,12 @@
 //-- CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 //-- OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 //-- OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//=================================================================================================
+//-- File Name                           : buffer_lp.v
+//-- Targeted device                     : PolarFire
+//-- Description                         : Buffer Module  
+//--                                       
+//--
 //=================================================================================================
 
 module buffer_lp  

@@ -1,8 +1,3 @@
-# Exporting Component Description of CoreAPB3_C1 to TCL
-# Family: PolarFire
-# Part Number: MPF200T-1FCG784E
-# Create and Configure the core component CoreAPB3_C1
-# 
 # #################################################################################################################################################
 # -- Copyright 2025-2026 Microchip Technology Inc. and its subsidiaries
 # --
@@ -34,6 +29,11 @@
 # -- OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # -- OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 # #################################################################################################################################################
+# Exporting Component Description of CoreAPB3_C1 to TCL
+# Family: PolarFire
+# Part Number: MPF200T-1FCG784E
+# Create and Configure the core component CoreAPB3_C1
+# 
 create_and_configure_core -core_vlnv Actel:DirectCore:CoreAPB3:$CoreAPB3ver -component_name {CoreAPB3_C1} -params {\
 "APB_DWIDTH:32"  \
 "APBSLOT0ENABLE:true"  \

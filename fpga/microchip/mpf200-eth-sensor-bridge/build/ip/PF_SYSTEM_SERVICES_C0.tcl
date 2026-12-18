@@ -1,7 +1,3 @@
-# Exporting Component Description of PF_SYSTEM_SERVICES_C0 to TCL
-# Family: PolarFire
-# Part Number: MPF200T-1FCG784E
-# Create and Configure the core component PF_SYSTEM_SERVICES_C0
 # #################################################################################################################################################
 # -- Copyright 2025-2026 Microchip Technology Inc. and its subsidiaries
 # --
@@ -33,6 +29,10 @@
 # -- OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # -- OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 # #################################################################################################################################################
+# Exporting Component Description of PF_SYSTEM_SERVICES_C0 to TCL
+# Family: PolarFire
+# Part Number: MPF200T-1FCG784E
+# Create and Configure the core component PF_SYSTEM_SERVICES_C0
 create_and_configure_core -core_vlnv Actel:SgCore:PF_SYSTEM_SERVICES:$PF_SYSTEM_SERVICESver -component_name {PF_SYSTEM_SERVICES_C0} -params {\
 "AUTHBITSTREAM:true"  \
 "AUTHIAPIMG:true"  \

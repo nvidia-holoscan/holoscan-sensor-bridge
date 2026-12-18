@@ -241,7 +241,8 @@ def _flash_polarfire_esb(ip_address: str, spi_path: str, traditional: bool) -> b
 class HSBPolarFireEsbFlasherBase(ABC):
     """Base class for HSB PolarFire ESB flashers."""
 
-    FPGA_UUID = "ed6a9292-debf-40ac-b603-a24e025309c1"
+    # Rev1 FPGA is not officially supported.
+    # FPGA_UUID = "ed6a9292-debf-40ac-b603-a24e025309c1"
     FPGA_UUID_R2 = "48484948-5045-4848-4853-564845484850"
 
     MIN_VERSION: int = 0

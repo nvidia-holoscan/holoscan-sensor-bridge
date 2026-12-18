@@ -34,10 +34,20 @@
 LIBERO_PATH=/c/Microchip/Libero_SoC_2026.1
 
 #LICENSE FILE PATH
-export LM_LICENSE_FILE=7011@microchip-lic-02:${LM_LICENSE_FILE}
+#Libero License file must be exported to the variable LM_LICENSE_FILE via "export LM_LICENSE_FILE=<PATH>"
 
 #FLATTEN NV HSB IP into 1 FILE
-perl merge_files.pl
+echo "Step 1: merging NV HSB IP into NV_HSB_IP_flat.sv"
+if ! perl merge_files.pl; then
+    echo "BUILD FAILED: merge_files.pl did not complete successfully. Libero was NOT started."
+    exit 1
+fi
+echo "Step 1 passed: merge_files.pl completed"
 
 #RUN script.tcl BUILD
-${LIBERO_PATH}/Libero_SoC/Designer/bin/libero SCRIPT:script.tcl
+echo "Step 2: running Libero script.tcl"
+if ! "${LIBERO_PATH}/Libero_SoC/Designer/bin/libero" SCRIPT:script.tcl; then
+    echo "BUILD FAILED: Libero script.tcl returned an error."
+    exit 1
+fi
+echo "Step 2 passed: build finished"

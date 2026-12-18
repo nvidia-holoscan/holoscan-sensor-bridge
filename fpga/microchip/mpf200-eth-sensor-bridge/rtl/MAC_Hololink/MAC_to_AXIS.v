@@ -1,12 +1,4 @@
 //=================================================================================================
-//-- File Name                           : MAC_to_AXIS.v
-
-//-- Targeted device                     : PolarFire
-//-- Author                              : Solutions Team
-//-- Description                         :  Wrapper module instantiating:
-//              				1. AXI4-Stream to MAC TX converter (AXI4S input -> MAC TX output)
-//              				2. MAC RX to AXI4-Stream converter (MAC RX input -> AXI4S output)
-//=================================================================================================
 //-- Copyright 2025-2026 Microchip Technology Inc. and its subsidiaries
 //--
 //-- Subject to your compliance with the terms and conditions of the license agreement accompanying
@@ -36,6 +28,13 @@
 //-- CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 //-- OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 //-- OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//=================================================================================================
+//-- File Name                           : MAC_to_AXIS.v
+//-- Targeted device                     : PolarFire
+//-- Author                              : Solutions Team
+//-- Description                         :  Wrapper module instantiating:
+//              				1. AXI4-Stream to MAC TX converter (AXI4S input -> MAC TX output)
+//              				2. MAC RX to AXI4-Stream converter (MAC RX input -> AXI4S output)
 //=================================================================================================
 
 
@@ -168,9 +167,9 @@ reg tvalid_lat;
 always @(posedge clk)
     if (rst)
         tvalid_lat <= 1'b0;
-    else if (o_mac_tx_eop)
+    else if (axi4s_tvalid && axi4s_tready && o_mac_tx_eop)
         tvalid_lat <= 1'b0;
-    else if (axi4s_tvalid && ~tvalid_lat)
+    else if (axi4s_tvalid && axi4s_tready && ~tvalid_lat)
         tvalid_lat <= 1'b1;
 
 assign o_mac_tx_sop = axi4s_tvalid && ~tvalid_lat;

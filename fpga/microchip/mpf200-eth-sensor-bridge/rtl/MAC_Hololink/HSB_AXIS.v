@@ -1,10 +1,4 @@
 //=================================================================================================
-//-- File Name                           : HSB_AXIS.v
-
-//-- Targeted device                     : PolarFire
-//-- Author                              : Solutions Team
-//-- Description                         : video native interface to AXIS
-//=================================================================================================
 //-- Copyright 2025-2026 Microchip Technology Inc. and its subsidiaries
 //--
 //-- Subject to your compliance with the terms and conditions of the license agreement accompanying
@@ -34,6 +28,11 @@
 //-- CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 //-- OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 //-- OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//=================================================================================================
+//-- File Name                           : HSB_AXIS.v
+//-- Targeted device                     : PolarFire
+//-- Author                              : Solutions Team
+//-- Description                         : video native interface to AXIS
 //=================================================================================================
 module HSB_AXIS#(
     parameter g_DWIDTH_IN       = 10,
@@ -278,8 +277,9 @@ always @(posedge ACLK_I or negedge RESETN_I)
     end
     else if (data_valid_aclk_re == 1 || eof_aclk_re == 1)
     begin
-      if (fifo_line_end == 0 && fifo_eof_vld == 0)
-        line_re_cnt        <= line_re_cnt + 1;
+      // Arrival (+1) and any completions presented in the same cycle (line end and/or EOF)
+      // are netted in one assignment, so a word carrying both line end and EOF is not missed.
+      line_re_cnt        <= line_re_cnt + 1 - fifo_line_end - fifo_eof_vld;
     end  
     else if (fifo_line_end == 1 || fifo_eof_vld == 1)
     begin

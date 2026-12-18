@@ -1,9 +1,3 @@
-//=================================================================================================
-//-- File Name                           : HOLOLINK_def.svh
-
-//-- Targeted device                     : PolarFire
-//-- Description                         : The package file contains all HSB definitions.
-//--	
 //=================================================================================================				  
 //-- Copyright 2025-2026 Microchip Technology Inc. and its subsidiaries
 //--
@@ -33,6 +27,11 @@
 //-- CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 //-- OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 //-- OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//=================================================================================================
+//-- File Name                           : HOLOLINK_def.svh
+//-- Targeted device                     : PolarFire
+//-- Description                         : The package file contains all HSB definitions.
+//--	
 //=================================================================================================
 
 `ifndef HOLOLINK_def
